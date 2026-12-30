@@ -262,6 +262,7 @@ pub fn run(url: String, dir: &Path, muted: bool, owner: isize) -> Result<(), Box
         use wry::WebViewExtWindows;
         unsafe { wv.webview().cast::<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_8>()?.SetIsMuted(true)?; }
     }
+    super::service::keep_fitted(tao::platform::windows::WindowExtWindows::hwnd(&window));
     el.run(move |ev, _, flow| {
         *flow = ControlFlow::Wait;
         let code = match ev { Event::UserEvent(c) => Some(c), Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => Some(0), _ => None };

@@ -124,6 +124,7 @@ pub fn run(id: String, url: String, owner: isize, muted: bool) -> Result<(), Box
     wv.load_url(&url)?;
     let _ = wv.focus();
     let me = window.hwnd();
+    super::service::keep_fitted(me);
     el.run(move |ev, _, flow| {
         *flow = ControlFlow::Wait;
         match ev {

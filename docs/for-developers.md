@@ -32,7 +32,7 @@ tools\make-windows-release.ps1 -Exe source\crates\desktop\target\release\LooneyT
 ```
 
 `starter.db` is the first-run database. Take it from the last release (`app\seed\looney.db`). It holds only a public list of
-titles per service. Never use a database from a PC someone has used.
+titles per service and the free public live channels. Never use a database from a PC someone has used.
 
 Set `LOONEYTV_DATA` to an empty folder to run a test copy without touching your own data.
 

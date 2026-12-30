@@ -824,6 +824,13 @@ fn keys(h: isize, k: &[super::remote::Button]) {
 
 fn class_of(e: &IUIAutomationElement) -> String { unsafe { e.CurrentClassName() }.map(|b| b.to_string()).unwrap_or_default() }
 
+/// Is this our own service window (embed.rs), not Edge's?
+fn ours(h: isize) -> bool {
+    let mut c = [0u16; 64];
+    let n = unsafe { wm::GetClassNameW(h as _, c.as_mut_ptr(), 64) }.max(0) as usize;
+    String::from_utf16_lossy(&c[..n]) == super::embed::CLASS
+}
+
 /// Does the window cover its whole screen, title bar gone?
 fn is_full(h: isize) -> bool {
     use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
@@ -834,6 +841,69 @@ fn is_full(h: isize) -> bool {
         if GetMonitorInfoW(MonitorFromWindow(h as _, MONITOR_DEFAULTTONEAREST), &mut m) == 0 || wm::GetWindowRect(h as _, &mut r) == 0 { return true; }
         // a maximized window hangs over the edges by its frame, but keeps its caption style
         (r.left, r.top, r.right, r.bottom) == (m.rcMonitor.left, m.rcMonitor.top, m.rcMonitor.right, m.rcMonitor.bottom) && wm::GetWindowLongW(h as _, wm::GWL_STYLE) as u32 & wm::WS_CAPTION != wm::WS_CAPTION
+    }
+}
+
+/// The screen's size now, where the window is.
+fn screen_of(h: isize) -> (i32, i32) {
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    unsafe {
+        let mut m: MONITORINFO = std::mem::zeroed();
+        m.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(MonitorFromWindow(h as _, MONITOR_DEFAULTTONEAREST), &mut m) == 0 { return (0, 0); }
+        (m.rcMonitor.right - m.rcMonitor.left, m.rcMonitor.bottom - m.rcMonitor.top)
+    }
+}
+
+/// Our own page windows (embed.rs, web.rs) have no frame, only a size: kept the screen's when the display changes under them
+/// (the TV's receiver flips between 1080 and 720 lines).
+pub fn keep_fitted(h: isize) {
+    std::thread::spawn(move || {
+        let mut was = screen_of(h);
+        while unsafe { wm::IsWindow(h as _) } != 0 {
+            std::thread::sleep(Duration::from_millis(700));
+            let now = screen_of(h);
+            if now == was || now == (0, 0) { continue; }
+            was = now;
+            eprintln!("window: the display is {} x {} now: fitted again", now.0, now.1);
+            unsafe {
+                use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+                let mut m: MONITORINFO = std::mem::zeroed();
+                m.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+                if GetMonitorInfoW(MonitorFromWindow(h as _, MONITOR_DEFAULTTONEAREST), &mut m) != 0 { wm::SetWindowPos(h as _, std::ptr::null_mut(), m.rcMonitor.left, m.rcMonitor.top, now.0, now.1, wm::SWP_NOZORDER | wm::SWP_NOACTIVATE); }
+            }
+        }
+    });
+}
+
+/// Keeps Edge's window full screen for as long as the service is up. Edge takes "start full screen" only when it was not
+/// running yet, and Windows keeps it running: every service opened as an ordinary window, and its own key does it. That key
+/// was given up on after four tries, so a miss (another window in front, the display changing size) left it small for good
+/// (2026-12-30).
+#[derive(Default)]
+struct Full { h: isize, tries: u32, at: Option<Instant>, screen: (i32, i32), said: bool }
+impl Full {
+    /// How long before the key is sent again: at once-ish, then with time for Edge to answer, then now and then.
+    fn pause(tries: u32) -> Duration { Duration::from_millis(match tries { 0 => 500, 1..=4 => 1500, _ => 8000 }) }
+    /// One look. Is the window full screen now?
+    fn look(&mut self, h: isize) -> bool {
+        let screen = screen_of(h);
+        if self.h != h || self.screen != screen { *self = Full { h, screen, at: Some(Instant::now()), ..Default::default() }; }
+        if is_full(h) { return true; }
+        if self.at.is_some_and(|t| t.elapsed() < Self::pause(self.tries)) { return false; }
+        // the launcher kept the front: the service's window is the one to be there. Any other program is left alone
+        if super::remote::front() == super::remote::Front::Launcher { unsafe { wm::SetForegroundWindow(h as _); } }
+        if unsafe { wm::GetForegroundWindow() } as isize != h { return false; }
+        super::remote::f11();
+        self.tries += 1;
+        self.at = Some(Instant::now());
+        if self.tries == 5 && !self.said { self.said = true; eprintln!("service: the window does not go full screen, still trying"); }
+        false
+    }
+    /// Before the loader lifts: a short wait for the window to fill the screen.
+    fn wait(&mut self, h: isize, stop: &AtomicBool) {
+        let t = Instant::now();
+        while !self.look(h) && t.elapsed() < Duration::from_secs(5) && !stop.load(Relaxed) { std::thread::sleep(Duration::from_millis(100)); }
     }
 }
 
@@ -928,8 +998,7 @@ pub fn run(job: Job, stop: Arc<AtomicBool>, cover: u64, open: impl Fn(&str), rep
     let (mut m, mut t, mut told_user) = (Mind::default(), Instant::now(), false);
     let mut left_at = String::new();   // the page where the sign-in was handed to the user
     let (mut last, mut seen) = (String::new(), String::new());
-    // Edge takes "start full screen" only when it was not running yet: else its own key does it. (window, times, when)
-    let mut full = (0isize, 0u8, Instant::now());
+    let mut full = Full::default();
     // the page is looked at often, and a changed one is acted on at once; `decide`'s patience still counts 600 ms looks
     let mut blind = false;
     let (mut looked, mut shape, mut acted, mut acted_at, mut pressed) = (Instant::now(), 0u64, None::<Instant>, String::new(), String::new());
@@ -937,11 +1006,8 @@ pub fn run(job: Job, stop: Arc<AtomicBool>, cover: u64, open: impl Fn(&str), rep
         nap(&stop, if m.playing { 1500 } else { 150 });
         if stop.load(Relaxed) { close(h); break; }
         if unsafe { wm::IsWindow(h as _) } == 0 { break; }
-        if full.0 != h { full = (h, 0, Instant::now()); }
-        if full.1 < 4 && full.2.elapsed() > Duration::from_millis(if full.1 == 0 { 500 } else { 2500 }) && !is_full(h) && unsafe { wm::GetForegroundWindow() } as isize == h {
-            super::remote::f11();
-            full = (h, full.1 + 1, Instant::now());
-        }
+        // (our own window has no such key: it fits itself)
+        if !ours(h) { full.look(h); }
         let Some((url, nodes, els)) = eyes.look(h) else {
             // nothing readable for a while: say which window that is (once), for the log
             if !blind && seen.is_empty() && start.elapsed() > Duration::from_secs(8) {
@@ -1069,6 +1135,7 @@ pub fn run(job: Job, stop: Arc<AtomicBool>, cover: u64, open: impl Fn(&str), rep
             Step::Playing => { handover::remember(&job.id, None); PLAYING.store(true, Relaxed); super::remote::reclaim();
                 // full screen before the loader lifts. Netflix leaves a scroll bar beside its picture until its F key;
                 // Paramount+ has its own button (not drawn yet: `decide` presses it when it is)
+                if !ours(h) { full.wait(h, &stop); }
                 if job.id == "netflix" { super::remote::letter_f(h); nap(&stop, 300); }
                 if let Some(i) = wide_button(&nodes).filter(|_| job.id == "paramount") { m.wide = true; if_focused(unsafe { els[i].SetFocus() }, || { nap(&stop, 250); keys(h, &[super::remote::Button::Ok]); }); }
                 // (an address is worth keeping only where the title's name was seen on the way)
@@ -1741,6 +1808,41 @@ mod tests {
     }
 
     /// The user's own Edge: finds each title and stops short of its Play button.
+    /// A real Edge window on an empty page (no service, no sound): `<tests exe> live_full --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_full() {
+        let before = edge_windows();
+        crate::open_edge("https://example.com/");
+        let t = Instant::now();
+        let mut h = 0;
+        while h == 0 && t.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(100));
+            h = edge_windows().difference(&before).copied().find(|h| unsafe { wm::GetWindowTextLengthW(*h as _) } > 0).unwrap_or(0);
+        }
+        assert!(h != 0, "no window");
+        let stop = AtomicBool::new(false);
+        unsafe { wm::SetForegroundWindow(h as _); }
+        println!("RESULT opened full={}", is_full(h));
+        let mut full = Full::default();
+        let t = Instant::now();
+        full.wait(h, &stop);
+        let first = is_full(h);
+        println!("RESULT first full={first} after {:.1}s, {} keys", t.elapsed().as_secs_f32(), full.tries);
+        // thrown out of full screen more often than the old limit of four: it comes back every time
+        let mut back = 0;
+        for _ in 0..6 {
+            if unsafe { wm::GetForegroundWindow() } as isize != h { break; }
+            crate::remote::f11();
+            std::thread::sleep(Duration::from_millis(700));
+            let t = Instant::now();
+            while !full.look(h) && t.elapsed() < Duration::from_secs(9) { std::thread::sleep(Duration::from_millis(100)); }
+            println!("RESULT back in full={} after {:.1}s ({} keys so far)", is_full(h), t.elapsed().as_secs_f32(), full.tries);
+            back += is_full(h) as i32;
+        }
+        close(h);
+        assert!(first && back == 6, "first {first}, back {back} of 6");
+    }
     /// `LTV_DRY="netflix:Dark,max:The Last of Us" <tests exe> live_dry --ignored --nocapture`
     #[test]
     #[ignore]
