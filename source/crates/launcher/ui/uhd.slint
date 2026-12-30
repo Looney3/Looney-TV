@@ -1,0 +1,69 @@
+// 4K: titles with a verified 2160p master (old uhd.rows('4k')), with an honest per-service note: this box is Widevine L3,
+// so the paid apps play in SD here even when the title exists in 4K. Driven by src/pages/uhd.rs through UhdPg.
+import { K, L, PCard, PRow, PageHead, PosterRow } from "kit.slint";
+
+export global UhdPg {
+    in property <bool> open;
+    in property <[PRow]> rows;
+    in property <int> row;
+    in property <int> col;
+    in property <string> title;
+    in property <string> meta;
+    in property <string> master;
+    in property <string> here;
+    in property <bool> here-4k;
+}
+
+export component UhdView inherits Rectangle {
+    in property <length> u;
+    in property <string> clock;
+    opacity: UhdPg.open ? 1 : 0;
+    visible: self.opacity > 0.005;
+    animate opacity { duration: K.move; easing: K.ease; }
+    background: K.bg;
+
+    PageHead { u: root.u; title: "4K"; keys: [{ key: "OK", does: "open the title" }, { key: "Back", does: "leave" }]; clock: root.clock; }
+
+    VerticalLayout {
+        x: 120 * root.u; y: 190 * root.u; width: (L.tall ? L.w - 240 : 1500) * root.u; height: 300 * root.u; alignment: start; spacing: 12 * root.u;
+        Text { text: UhdPg.title; color: white; font-size: 58 * root.u; font-weight: 700; letter-spacing: -1.2 * root.u; overflow: elide; }
+        Text { text: UhdPg.meta; color: K.t1; font-size: 26 * root.u; font-weight: 500; }
+        HorizontalLayout {
+            spacing: 14 * root.u; alignment: start; height: 44 * root.u;
+            Rectangle {
+                width: m.preferred-width + 30 * root.u; border-radius: 10 * root.u; background: #ffffff1f; border-width: 1 * root.u; border-color: #ffffff40;
+                m := Text { text: UhdPg.master; color: white; font-size: 20 * root.u; font-weight: 700; }
+            }
+            // a callout: tinted block, a bar on its left, an icon (check = 4K here, info = SD here)
+            Rectangle {
+                property <color> c: UhdPg.here-4k ? #3BD17A : #F2B84B;
+                width: h.preferred-width + 78 * root.u; border-radius: 10 * root.u; clip: true;
+                background: self.c.with-alpha(0.14);
+                Rectangle { x: 0; width: 4 * root.u; background: parent.c; }
+                Path {
+                    x: 18 * root.u; y: (parent.height - self.height) / 2; width: 22 * root.u; height: 22 * root.u; viewbox-width: 24; viewbox-height: 24;
+                    commands: UhdPg.here-4k ? "M5 12 L10 17 L19 7" : "M12 3 A9 9 0 1 1 11.99 3 Z M12 11 V17 M12 7.5 V8";
+                    stroke: parent.c; stroke-width: 2.4 * root.u; fill: transparent;
+                }
+                h := Text { x: 52 * root.u; text: UhdPg.here; color: UhdPg.here-4k ? #BFF5D4 : #FFE2B0; font-size: 20 * root.u; font-weight: 600; }
+            }
+        }
+    }
+
+    // as many whole rows as the screen holds (two on 16:9, four tall with bigger cards); the window stops at the last
+    // ones, so the last row never leaves an empty band under it
+    // tall with only two rows: posters big enough to fill the screen
+    property <float> card: !L.tall ? 140 : UhdPg.rows.length <= 2 ? 250 : 160;
+    property <float> pitch: L.tall ? root.card * 1.5 + 135 : 350;
+    property <int> n: L.tall ? 4 : max(2, 1 + floor((L.h - 395 - 314) / 350));
+    property <int> top: max(0, min(UhdPg.row, UhdPg.rows.length - root.n));
+    for r[i] in UhdPg.rows: PosterRow {
+        property <int> d: i - root.top;
+        // every row whole (140-wide cards: 314 tall each; tall 160: 344), no row cut off at the bottom
+        x: 0; y: ((L.tall ? 440 : 395) + d * root.pitch) * root.u; width: root.width;
+        visible: d >= 0 && d < root.n;
+        u: root.u; card-w: root.card * root.u;
+        data: r; at: i == UhdPg.row ? UhdPg.col : 0; active: i == UhdPg.row;
+        animate y { duration: K.move; easing: K.ease; }
+    }
+}

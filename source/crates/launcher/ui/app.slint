@@ -1,0 +1,1032 @@
+// looney-tv launcher. Canvas is 1920x1080 units; `u` scales it to any window or display density.
+// Tokens from skin.looney colors/defaults.xml (docs/inventory-ui.md section 4).
+// Motion: one calm ease-out (no springs, no tilt, no parallax), 240 ms for every focus move; the wallpaper never reacts
+// to navigation. Perf (Mali-G31): no live blur; drop shadows only on elements whose size and colour stay put (femtovg
+// re-blurs a shadow whenever either changes); one pre-baked scrim instead of stacked full-screen gradients.
+import "fonts/Inter-Regular.ttf";
+import "fonts/Inter-Medium.ttf";
+import "fonts/Inter-SemiBold.ttf";
+import "fonts/Inter-Bold.ttf";
+import { Constellation, Tint } from "constellation.slint";
+export { Tint }
+import { PagesView, TitlePg } from "pages.slint";
+import { SearchPg } from "search.slint";
+import { YtPg } from "youtube.slint";
+import { L, K, Popover, KeyHint, Lit, Callout, Hit, Ptr } from "kit.slint";
+export { Ptr }
+export { PCard, PRow, TitlePg, TPill, TEp, TWatch, SearchPg, UhdPg, LivePg, LRow, SportsPg, SRow, STeam, CardsPg, SCard, BtPg, BRow, IdlePg, VoicePg, YtPg, YCard, YList, RemotePg } from "pages.slint";
+
+/// `site`: a My Sites tile. `poster` is then the site's icon (or empty: the monogram `mark` is drawn), `tint` its colour.
+/// `soon`: its picture is in memory and goes in within a few frames (lib.rs fill): no title is written in its place meanwhile.
+export struct Card { title: string, poster: image, soon: bool, progress: float, signed: bool, site: bool, tint: color, mark: string, on: string }
+// state: 0 signed in, 1 not signed in, 2 no sign-in needed, 3 the app knows (signin.rs State)
+export struct SignIn { name: string, status: string, state: int, label: string, y: int, title: string, intro: [string], steps: [string], notes: [string], button: string, page: string }
+/// Settings > Sources row. `y`: canvas units from the list top; `label`: a group title drawn above this row.
+export struct SourceRow { name: string, detail: string, signed: bool, on: bool, action: string, label: string, y: int }
+/// Title popup: one "Watch on" alternative.
+export struct Choice { name: string, note: string }
+
+global T {
+    out property <color> bg: #000000;
+    out property <color> window: #000000;
+    out property <color> s2: #151515;
+    out property <color> t1: #F0F0F0;
+    out property <color> t2: #B4B4B4;
+    out property <color> t3: #8C8C8C;
+    out property <color> ink: #050505;
+    out property <easing> ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+    out property <duration> move: 240ms;
+}
+
+export component App inherits Window {
+    title: "Looney TV";
+    background: T.window;
+    preferred-width: 1280px;
+    preferred-height: 720px;
+    default-font-family: "Inter";
+    forward-focus: keys;
+
+    in property <[Card]> cards;
+    in property <int> focus-index;
+    /// The card in the big slot, which the queue hangs on: the focused one, except while the mouse points into the queue. Then the
+    /// queue stays put (a row that slid under the pointer would run away from it) and the big slot shows what is pointed at.
+    in property <int> anchor;
+    /// how many cards the row has (the model may still be filling)
+    in property <int> row-len;
+    in property <string> zone: "rows"; // header | rows | detail | signin | sources
+    in property <int> header-index: 1;
+    in property <[string]> header-names;
+    in property <string> clock;
+    in property <string> date;
+    in property <string> eyebrow;
+    in property <string> hero-title;
+    in property <int> hero-size: 76;
+    in property <string> hero-meta;
+    in property <string> hero-summary;
+    in property <string> detail-meta;
+    in property <string> detail-summary;
+    in property <string> detail-where;
+    in property <string> play-label;
+    in property <bool> can-play;
+    in property <image> hero-poster;
+    in property <float> hero-progress;
+    in property <image> wallpaper;
+    in property <image> backdrop-a;
+    in property <image> backdrop-b;
+    in property <bool> show-b;
+    in property <bool> has-backdrop;
+    in property <color> accent: #EDEDED;
+    in property <[SignIn]> signins;
+    in property <int> signin-index;
+    in property <int> signin-scroll;
+    in property <int> signins-bottom;
+    in property <image> qr;
+    in property <bool> settings-open;
+    in property <bool> tabs-focus;
+    in property <[SourceRow]> sources;
+    in property <int> source-index; // 0 = Turn on all / off all, 1.. = rows
+    in property <int> source-col;
+    in property <string> source-count;
+    in property <int> source-scroll;
+    in property <int> sources-bottom;
+    in property <int> sites-hint-y: -1;
+    in property <string> confirm-name;
+    in property <[Choice]> choices;
+    in property <int> choice-index;
+    /// pre-baked darkening (images::scrim): dim + left and bottom fades + vignette in one texture
+    in property <image> scrim;
+    /// section * 1000 + row: a change slides the new row in (from below on Down, from above on Up)
+    in property <int> row-id;
+    /// the row under this one ("" on the last): a quiet hint at the bottom, so Down is never a guess
+    in property <string> next-row;
+    /// the focused row's name, over its queued cards
+    in property <string> row-name;
+    /// a service's row: whether it plays now (0 nothing to say, 1 signed in, 2 signed out)
+    in property <int> row-state;
+    in-out property <string> toast;
+    // how long a toast stays up; a "notice" event (adb) may ask for longer, the next toast is back to 3 s
+    in-out property <duration> toast-time: 3s;
+    in property <string> perf;
+    callback key(string);
+    /// the key now being sent is an auto-repeat of a held key (lib.rs drops repeats that queued up behind a slow frame)
+    in-out property <bool> key-repeat;
+
+    /// Settings > Rotate screen drawn by us (0..3 quarter turns clockwise; lib.rs apply_rotation): where the system
+    /// cannot turn the display (Fire OS only squashes it), the 16:9 canvas turns inside the landscape window.
+    in property <int> rot;
+    property <bool> odd: mod(rot, 2) == 1;
+    // the (turned) window, filled edge to edge. A unit is 1/1080 of the short side, or less when the long side is under
+    // 16:9 of it (4:3, 16:10): the canvas is then 1920 (or 1080) units across and taller than 1080 (or 1920).
+    /// How much wider than tall the screen shows our pixels (cards.rs ROTATIONS): 1 = square. A monitor that stretches the 16:9 signal
+    /// over half of an ultrawide makes everything 1.49 times too wide on its side: the canvas is that much wider and drawn that much narrower.
+    in property <float> stretch: 1;
+    property <length> ww: (odd ? self.height : self.width) * stretch;
+    property <length> wh: odd ? self.width : self.height;
+    property <length> u: max(0.001px, wh > ww ? (ww > wh * 0.75 ? wh / 1680 : min(ww / 1080, wh / 1920)) : min(ww / 1920, wh / 1080));
+    property <float> cw-u: ww / u;
+    property <float> ch-u: wh / u;
+    init => { L.w = cw-u; L.h = ch-u; }
+    changed cw-u => { L.w = cw-u; }
+    changed ch-u => { L.h = ch-u; }
+    property <bool> tall: L.tall;
+    // the header orbs stand in two rows on a tall screen: Up and Down step between them (nav.rs)
+    out property <bool> portrait: tall;
+    property <float> W: L.w;
+    property <float> H: L.h;
+    /// Settings > Sources: how much of the list the screen shows (lib.rs keeps the focused row inside it)
+    property <float> lw: tall ? W - 240 : W - 920;              // Sign-ins: a row's width
+    property <float> rs: W - 1920;                              // Sources: how much longer a row is than on 16:9
+    out property <int> source-win: tall ? H - 406 : 700 + L.dy;
+    property <bool> header: zone == "header";
+    property <bool> detail: zone == "detail";
+    property <bool> signin: zone == "signin";
+    property <bool> src-on: zone == "sources";
+    property <bool> settings: signin || src-on;
+    // header arc, measured from the reference screenshot
+    property <[int]> hx: [150, 304, 458, 612, 766, 920, 1074, 1228, 1382, 1536, 1690];
+    property <[int]> hy: [268, 240, 217, 202, 192, 189, 192, 202, 217, 240, 268];
+    property <[string]> icons: [
+        "M9 6 L19 12 L9 18 Z",
+        "M10 3 L12 9 L18 11 L12 13 L10 19 L8 13 L2 11 L8 9 Z M19 14 L20 17 L23 18 L20 19 L19 22 L18 19 L15 18 L18 17 Z",
+        "M3 5 H21 V16 H3 Z M8 20 H16",
+        "M3 10 H21 V20 H3 Z M3 10 L20 4 M8 8.2 L10 5 M14 6 L16 2.8",
+        "M2 5 H22 V17 H2 Z M10 8.5 L15 11 L10 13.5 Z M7 21 H17",
+        "",
+        "M12 10 A2 2 0 1 1 11.99 10 Z M7.5 7.5 A6.4 6.4 0 0 0 7.5 16.5 M16.5 7.5 A6.4 6.4 0 0 1 16.5 16.5 M4.6 4.6 A10.4 10.4 0 0 0 4.6 19.4 M19.4 4.6 A10.4 10.4 0 0 1 19.4 19.4",
+        "M12 3 A9 9 0 1 1 11.99 3 Z M3.5 9 Q12 14 20.5 9 M8 4 Q11 12 7 20 M16 4 Q13 12 17 20",
+        "M10.5 4 A6.5 6.5 0 1 1 10.49 4 Z M15.5 15.5 L21 21",
+        "M4 5 H20 V10 H4 Z M4 13 H10 V19 H4 Z M13 13 H20 V19 H13 Z",
+        "M12 8.5 A3.5 3.5 0 1 1 11.99 8.5 Z M12 2 V5 M12 19 V22 M2 12 H5 M19 12 H22 M4.9 4.9 L7 7 M17 17 L19.1 19.1 M4.9 19.1 L7 17 M17 7 L19.1 4.9",
+    ];
+
+    // ---- home geometry, in units. 16:9 keeps its places; extra height goes above the stage (more of the art) and extra
+    // width to the queue. A tall screen stacks the top bar, the art, the hero text, then the stage with a bigger queue.
+    property <float> sy: L.near ? 1060 : tall ? 1150 : 497 + L.dy;             // the big poster's top (337 x 505)
+    property <float> qw: L.near ? 192 : tall ? 140 : 124;                      // a queued card's width
+    // the queue's feet stand on the big poster's baseline
+    property <float> qy: tall && header ? sy - 70 : sy + 505 - qw * 1.5;
+    property <float> q0: tall ? (header ? 120 : 497) : 520;                      // the first queued card's left
+    property <float> qp: L.near ? 214 : tall ? 160 : 146;                      // queue pitch
+    property <float> band: L.near ? 1010 : 1100;                                // tall: the art's height at the top
+    // the header orbs: one arc (centred on wide screens), or two shallow arcs on a tall screen
+    pure function ox(i: int) -> float {
+        if (!tall) { return hx[i] + L.dx / 2; }
+        return 168 + (i < 6 ? i : i - 6 + 0.5) * (W - 336) / 5;
+    }
+    pure function oy(i: int) -> float {
+        if (!tall) { return hy[i]; }
+        if (i < 6) { return 290 + 30 * (i - 2.5) * (i - 2.5) / 6.25; }
+        return 500 + 30 * (i - 8) * (i - 8) / 4;
+    }
+    // where the labels line up (under the lowest orb of the arc)
+    pure function obase(i: int) -> float { return !tall ? hy[10] : i < 6 ? 320 : 530; }
+    pure function pt(i: int) -> string { return ox(i) + " " + oy(i); }
+    property <string> arc: "M" + pt(0) + " L" + pt(1) + " L" + pt(2) + " L" + pt(3) + " L" + pt(4) + " L" + pt(5)
+        + (tall ? " M" : " L") + pt(6) + " L" + pt(7) + " L" + pt(8) + " L" + pt(9) + " L" + pt(10);
+
+    // ---- motion clocks. Each goes 0 -> 1 after a change; `*-on` false snaps it to 0 (0 ms), true eases it to 1.
+    // The read in between (`sink = ...`) makes the snap land before the ease starts, so the ease always runs from 0.
+    property <bool> hero-on: true;
+    property <float> hero-t: hero-on ? 1 : 0;
+    animate hero-t { duration: hero-on ? T.move : 0ms; easing: cubic-bezier(0.33, 1, 0.68, 1); }
+    // the constellation: two copies hand off. The new title's traces in (outline, then the corner chains, stars igniting
+    // one by one) while the previous one dissolves. Then the stars breathe for a while and settle (no endless redraw).
+    property <bool> con-b;
+    property <bool> on-a: true;
+    property <bool> on-b: true;
+    property <float> t-a: on-a ? 1 : 0;
+    property <float> t-b: on-b ? 1 : 0;
+    animate t-a { duration: on-a ? 460ms : 0ms; delay: on-a ? 70ms : 0ms; easing: cubic-bezier(0.3, 0.9, 0.4, 1); }
+    animate t-b { duration: on-b ? 460ms : 0ms; delay: on-b ? 70ms : 0ms; easing: cubic-bezier(0.3, 0.9, 0.4, 1); }
+    property <float> fade-a: con-b ? 0 : 1;
+    property <float> fade-b: con-b ? 1 : 0;
+    animate fade-a, fade-b { duration: 220ms; easing: ease-out; }
+    property <color> acc-a: accent;
+    property <color> acc-b: accent;
+    property <bool> shimmer;
+    /// the stars are twinkling (and the window redraws every frame); false once they have settled (tests/idle.rs)
+    out property <bool> shimmering: shimmer || shim > 0;
+    property <float> shim: shimmer ? 1 : 0;
+    animate shim { duration: shimmer ? 500ms : 900ms; easing: ease-in-out; }
+    property <float> phase: shim > 0 ? animation-tick() / 1s : 0;
+    property <string> con-key: hero-title + "|" + focus-index + "|" + row-id + "|" + zone;
+    // the constellation (two cross-fading star traces, redrawn every frame while they twinkle) re-traces once focus has rested:
+    // holding Left/Right moves the cards at full speed and the stars land when you stop
+    property <string> rest-key: con-key;
+    changed con-key => { rest.running = false; rest.running = true; }
+    rest := Timer { interval: 120ms; running: false; triggered => { self.running = false; root.rest-key = root.con-key; } }
+    changed rest-key => {
+        con-b = !con-b;
+        if (con-b) { acc-b = accent; on-b = false; sink = t-b; on-b = true; }
+        else { acc-a = accent; on-a = false; sink = t-a; on-a = true; }
+        shimmer = true;
+        settle.restart();
+    }
+    // a short twinkle after the stars land, then still: nothing redraws while you read
+    settle := Timer { interval: 2.2s; running: root.shimmer; triggered => { root.shimmer = false; } }
+    property <bool> row-on: true;
+    property <float> row-t: row-on ? 1 : 0;
+    animate row-t { duration: row-on ? 260ms : 0ms; easing: cubic-bezier(0.33, 1, 0.68, 1); }
+    property <int> row-dir: 1;
+    property <float> sink;
+    property <float> nav-x; // the lit word's left edge in the top bar, canvas units
+    property <float> nav-w: 60; // and its width: the underline spans the word
+    property <float> head-t: header ? 1 : 0;
+    animate head-t { duration: T.move; easing: T.ease; }
+
+    changed hero-title => { hero-on = false; sink = hero-t; hero-on = true; }
+    property <int> last-row;
+    changed row-id => {
+        row-dir = row-id > last-row ? 1 : -1;
+        last-row = row-id;
+        row-on = false; sink = row-t; row-on = true;
+    }
+
+    keys := FocusScope {
+        // OK acts on release, so holding it can open the hold menu instead (pages.rs); Menu opens it too
+        property <bool> held;
+        key-released(e) => {
+            if (e.text == Key.Return) { root.key-repeat = false; if (!self.held) { root.key("ok"); } self.held = false; return accept; }
+            return reject;
+        }
+        key-pressed(e) => {
+            root.key-repeat = e.repeat;
+            if (e.text == Key.Return) { if (e.repeat && !self.held) { self.held = true; root.key("hold"); } return accept; }
+            if (e.text == Key.Menu) { root.key("hold"); return accept; }
+            if (e.text == Key.LeftArrow) { root.key("left"); }
+            else if (e.text == Key.RightArrow) { root.key("right"); }
+            else if (e.text == Key.UpArrow) { root.key("up"); }
+            else if (e.text == Key.DownArrow) { root.key("down"); }
+            // Search: a keyboard's Space and Backspace edit the query (pages/search.rs), they are not OK / Back there
+            else if ((SearchPg.open || (YtPg.open && YtPg.typing)) && e.text == " ") { root.key("char: "); }
+            else if ((SearchPg.open || (YtPg.open && YtPg.typing)) && e.text == Key.Backspace) { root.key("char:\u{8}"); }
+            else if (e.text == " ") { root.key("ok"); }
+            else if (e.text == Key.Back || e.text == Key.Escape || e.text == Key.Backspace) { root.key("back"); }
+            // Page Up / Page Down: a screen of channels in the Live guide (pages/live.rs reads these two characters)
+            else if (e.text == Key.PageUp) { root.key("char:\u{21de}"); }
+            else if (e.text == Key.PageDown) { root.key("char:\u{21df}"); }
+            // remote dongle media keys (vendor/i-slint-backend-android-activity maps them to these private-use characters)
+            else if (e.text == "\u{e100}") { if (!e.repeat) { root.key("playpause"); } }
+            else if (e.text == "\u{e101}") { root.key("rew"); }
+            else if (e.text == "\u{e102}") { root.key("ff"); }
+            else if (e.text == "\u{e103}") { if (!e.repeat) { root.key("search"); } }
+            else if (e.text == "\n") { root.key("ok"); }
+            else if (e.text.character-count == 1) { root.key("char:" + e.text); }
+            else { return reject; }
+            return accept;
+        }
+    }
+
+    property <image> no-art;
+    canvas := Rectangle {
+    width: root.ww; height: root.wh;
+    x: (root.width - self.width) / 2; y: (root.height - self.height) / 2;
+    transform-rotation: root.rot * 90deg;
+    // applied after the turn, so along the window: on its side the picture's width is the window's height
+    transform-scale-x: root.odd ? 1 : 1 / root.stretch;
+    transform-scale-y: root.odd ? 1 / root.stretch : 1;
+    // behind everything: what no tile takes. Pages without tiles of their own for the pointer: a click is OK, the wheel up / down
+    Hit {
+        mouse-cursor: default;
+        scroll-event(e) => { Ptr.wheel(e.delta-x / 1px, e.delta-y / 1px); return accept; }
+    }
+    // everything of the home screen: not drawn while a full page is faded in over it
+    home := Rectangle {
+        visible: !pages.covers;
+        // ---- background: wallpaper (never moves), the title's backdrop (cross-fade), then one baked scrim
+        // one cached layer: during the shimmer the whole stack is a single textured blit, not two or three full-screen draws
+        // (the wallpaper is only drawn while no backdrop fully covers it)
+        Rectangle {
+        Image { width: 100%; height: 100%; source: root.wallpaper; image-fit: cover; opacity: root.tall ? (1 - 0.5 * root.head-t) * (1 - max(ba.opacity, bb.opacity)) : 1; // tall: the art only fills the top, so the wallpaper would show under it with a hard edge
+           
+            visible: !((ba.opacity > 0.999 && ba.source.width > 0) || (bb.opacity > 0.999 && bb.source.width > 0)); }
+        ba := Image {
+            y: 0; width: 100%; height: root.tall ? root.band * u : parent.height; source: root.backdrop-a; image-fit: cover;
+            opacity: root.has-backdrop && !root.show-b && !root.header ? 1 : 0;
+            animate opacity { duration: 450ms; easing: ease-out; }
+        }
+        bb := Image {
+            y: 0; width: 100%; height: root.tall ? root.band * u : parent.height; source: root.backdrop-b; image-fit: cover;
+            opacity: root.has-backdrop && root.show-b && !root.header ? 1 : 0;
+            animate opacity { duration: 450ms; easing: ease-out; }
+        }
+        // tall: the art runs out into the window colour above the stage
+        if root.tall: Rectangle {
+            y: (root.band - 420) * u; height: 421 * u;
+            opacity: max(ba.opacity, bb.opacity, 1 - root.head-t);
+            background: @linear-gradient(180deg, #00000000 0%, #000000b3 55%, #000000 100%);
+        }
+        // and stays black below it on the rows: between two titles the wallpaper shows for a moment, with a hard edge at the band
+        if root.tall && root.head-t < 1: Rectangle {
+            y: root.band * u; height: parent.height - self.y; background: #000000.with-alpha(1 - root.head-t);
+        }
+        Image { width: 100%; height: 100%; source: root.scrim; image-fit: fill; }
+        }
+
+        // ---- top bar: where you are, and where Up goes. Fades to the orb arc when the header holds focus.
+        // Every word keeps the width of its bold form, so the row never shifts when the lit word changes; one underline
+        // glides between them (the lit word reports its place, the bar eases there).
+        // Tall: a strip of its own under the clock, slid so the lit word stays in view.
+        bar := Rectangle {
+            property <float> bw: root.tall ? root.W - 240 : root.W - 420;
+            property <float> shift: max(0, min(root.nav-x - self.bw / 2 + 80, navs.preferred-width / u - self.bw));
+            x: 120 * u; y: ((root.tall ? 112 : 42) - 16 * root.head-t) * u; width: self.bw * u; height: 64 * u;
+            clip: root.tall;
+            visible: root.head-t < 1 && !root.settings;
+            navs := HorizontalLayout {
+                x: -bar.shift * u; height: 36 * u; alignment: start;
+                animate x { duration: T.move; easing: T.ease; }
+                spacing: (L.near ? 27 : 42) * u;
+                for name[i] in root.header-names: Rectangle {
+                    property <bool> on: i == root.header-index;
+                    width: bold.preferred-width;
+                    init => { if (self.on) { root.nav-x = self.x / root.u; root.nav-w = self.width / root.u; } }
+                    changed on => { if (self.on) { root.nav-x = self.x / root.u; root.nav-w = self.width / root.u; } }
+                    // the window's size can land after the first layout (Android): the word moves, the underline follows
+                    changed x => { if (self.on) { root.nav-x = self.x / root.u; root.nav-w = self.width / root.u; } }
+                    bold := Text { text: name; font-size: (L.near ? 24 : 26) * u; font-weight: 600; letter-spacing: 0.2 * u; color: transparent; }
+                    Text {
+                        x: 0; text: name; font-size: (L.near ? 24 : 26) * u; font-weight: on ? 600 : 500; letter-spacing: 0.2 * u;
+                        color: (on || nh.hot ? #ffffff : #E4E4E4).with-alpha((on || nh.hot ? 1 : 0.66) * (1 - root.head-t));
+                        animate color { duration: 200ms; easing: ease-out; }
+                    }
+                    nh := Hit { x: -16 * u; y: -16 * u; width: parent.width + 32 * u; height: 68 * u; kind: "nav"; i: i; enabled: !root.header; }
+                }
+            }
+            // the rail the underline rides on: a hairline under the whole bar, fading out at its right end
+            Rectangle {
+                x: -bar.shift * u; y: 57 * u; width: navs.preferred-width; height: 1 * u;
+                background: @linear-gradient(90deg, #ffffff24 0%, #ffffff14 70%, #ffffff00 100%);
+                opacity: 1 - root.head-t;
+                animate x { duration: T.move; easing: T.ease; }
+            }
+            Rectangle {
+                x: (root.nav-x - bar.shift) * u; y: 54 * u; width: root.nav-w * u; height: 4 * u; border-radius: 2 * u;
+                background: #EDEDED.with-alpha(1 - root.head-t);
+                animate x, width { duration: T.move; easing: T.ease; }
+            }
+                }
+
+        Text {
+            x: (root.W - 120) * u - self.width; y: 50 * u;
+            text: "Loon"; color: T.t1; font-size: 30 * u; font-weight: 500;
+        }
+
+        // ---- header band: orbs on an arc, joined by a faint line; the line lights up toward the focused orb
+        if root.head-t > 0: Path {
+            width: 100%; height: 100%; viewbox-width: root.W; viewbox-height: root.H;
+            stroke: #ffffff.with-alpha(0.16 * root.head-t); stroke-width: 1.5 * u;
+            commands: root.arc;
+        }
+        if root.head-t > 0: Path {
+            // (tall: the lit line stays on the orb's own arc)
+            property <int> a: root.tall && root.header-index == 6 ? 6 : max(0, root.header-index - 1);
+            property <int> b: root.tall && root.header-index == 5 ? 5 : min(10, root.header-index + 1);
+            width: 100%; height: 100%; viewbox-width: root.W; viewbox-height: root.H;
+            stroke: #EDEDED.with-alpha(0.8 * root.head-t); stroke-width: 2 * u; stroke-line-cap: round;
+            commands: "M" + root.pt(a) + " L" + root.pt(root.header-index) + " L" + root.pt(b);
+        }
+        for name[i] in root.header-names: Rectangle {
+            property <bool> on: root.header && i == root.header-index;
+            property <length> r: (on ? 58 : 48) * u;
+            x: root.ox(i) * u - self.r; y: (root.oy(i) + (root.header ? 0 : -40)) * u - self.r;
+            width: 2 * self.r; height: 2 * self.r;
+            // the fade is in each colour, never the orb's own `opacity`: eleven faded orbs were eleven offscreen layers,
+            // 159 MB of graphics memory on the Fire TV Stick that never came back
+            property <float> k: root.head-t;
+            visible: root.head-t > 0;
+            animate y { duration: T.move; easing: T.ease; }
+            animate x, width, height { duration: 200ms; easing: T.ease; }
+            Rectangle {
+                x: -8 * u; y: -8 * u; width: parent.width + 16 * u; height: parent.height + 16 * u;
+                border-radius: self.width / 2; border-width: 1.5 * u; border-color: #EDEDED.with-alpha(on ? 0.5 * k : 0);
+                visible: on;
+            }
+            Rectangle {
+                border-radius: self.width / 2;
+                background: (on ? #EDEDED : #000000).with-alpha(k);
+                border-width: 1.5 * u; border-color: on ? #EDEDED.with-alpha(k) : #ffffff.with-alpha(0.27 * k);
+            }
+            if i == 0: Rectangle {
+                width: 44 * u; height: 44 * u; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                border-radius: 12 * u; background: #FF0033.with-alpha(k);
+            }
+            if i == 5: Text {
+                width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center;
+                text: "4K"; font-size: 32 * u; font-weight: 700; color: (on ? T.ink : white).with-alpha(k);
+            }
+            if i != 5: Path {
+                width: 44 * u; height: 44 * u; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                viewbox-width: 24; viewbox-height: 24;
+                commands: root.icons[i];
+                stroke: (i != 0 && on ? T.ink : white).with-alpha(k); stroke-width: 3.6 * u;
+                fill: white.with-alpha(i == 0 ? k : 0);
+            }
+            Text {
+                x: (parent.width - self.width) / 2; y: parent.height + (77 - 48) * u + (root.obase(i) - root.oy(i)) * u - (on ? 10 * u : 0);
+                text: name; color: (on ? white : T.t2).with-alpha(k); font-size: 24 * u; font-weight: on ? 600 : 500; letter-spacing: 0.2 * u;
+            }
+            if root.header: Hit { x: -12 * u; width: parent.width + 24 * u; height: parent.height + 70 * u; kind: "orb"; i: i; }
+        }
+
+        // ---- hero text: slides in 28 units and fades up on every change (text colour alpha, so no offscreen layer)
+        Rectangle {
+            x: ((root.tall ? 120 : 520) + 28 * (1 - root.hero-t)) * u;
+            y: (root.tall ? (root.header ? 720 : 690) : (root.header ? 540 : 497) + L.dy) * u;
+            width: (root.tall ? root.W - 240 : root.W - 640) * u; height: (root.tall ? 440 : 330) * u;
+            visible: !root.detail && !root.settings;
+          if !root.header: Hit { height: (root.tall ? 440 : 240) * u; kind: "hero"; }
+          VerticalLayout {
+            alignment: start; spacing: 6 * u;
+            // the section, in a chip of the title's accent
+            if root.eyebrow != "": HorizontalLayout {
+                alignment: start; padding-bottom: 2 * u;
+                Rectangle {
+                    width: eb.preferred-width + 30 * u; height: 36 * u; border-radius: 18 * u;
+                    background: #000000.with-alpha(0.7 * root.hero-t);
+                    border-width: 1 * u; border-color: #ffffff.with-alpha(0.3 * root.hero-t);
+                    eb := Text {
+                        text: root.eyebrow; color: #E4E4E4.with-alpha(root.hero-t);
+                        font-size: 17 * u; font-weight: 700; letter-spacing: 2.6 * u;
+                    }
+                }
+            }
+            Text {
+                text: root.hero-title; color: white.with-alpha(root.hero-t); font-size: (root.hero-size >= 76 ? 82 : root.hero-size) * u; font-weight: 700;
+                wrap: word-wrap; letter-spacing: -2.2 * u; overflow: elide; max-height: (root.hero-size >= 76 ? 82 : root.hero-size) * 2.5 * u;
+            }
+            Text { text: root.hero-meta; color: T.t1.with-alpha(0.92 * root.hero-t); font-size: 26 * u; font-weight: 600; letter-spacing: 0.2 * u; }
+            Text {
+                text: root.hero-summary; color: #CCCCCC.with-alpha(0.82 * root.hero-t); font-size: 23 * u; wrap: word-wrap;
+                max-width: 1080 * u; overflow: elide; max-height: (root.tall ? 128 : root.hero-size >= 76 ? 62 : 31) * u;
+            }
+          }
+        }
+
+        // ---- title popup
+        Rectangle {
+            opacity: root.detail ? 1 : 0;
+            visible: self.opacity > 0;
+            animate opacity { duration: T.move; easing: T.ease; }
+            Rectangle { background: @linear-gradient(90deg, #000000f2 0%, #000000d9 60%, #00000099 100%); }
+            Popover {
+                u: u; shown: root.detail;
+                x: (root.tall ? 100 : 530) * u; y: ((root.tall ? 230 : 260 + L.dy / 2) + (root.detail ? 0 : 24)) * u;
+                width: (root.tall ? root.W - 200 : min(1240, root.W - 650)) * u; height: min(box.preferred-height, (root.tall ? 960 : 780) * u);
+                animate y { duration: T.move; easing: T.ease; }
+            box := VerticalLayout {
+                padding: 44 * u; padding-top: 40 * u;
+                alignment: start; spacing: 18 * u;
+                Text {
+                    text: root.hero-title; color: white; font-size: (root.hero-size > 66 ? 66 : root.hero-size) * u; font-weight: 700;
+                    wrap: word-wrap; letter-spacing: -1.4 * u;
+                }
+                Text { text: root.detail-meta; color: T.t1; font-size: 26 * u; font-weight: 500; }
+                Text { text: root.detail-summary; color: T.t2; font-size: 25 * u; wrap: word-wrap; max-width: 1080 * u; overflow: elide; max-height: 230 * u; }
+                Text { text: root.detail-where; color: T.t3; font-size: 22 * u; }
+                HorizontalLayout {
+                    alignment: start; padding-top: 14 * u; spacing: 28 * u;
+                    Rectangle {
+                        Hit { kind: "choice"; }
+                        property <bool> on: root.choice-index == 0;
+                        height: 76 * u; width: label.preferred-width + 96 * u;
+                        border-radius: self.height / 2;
+                        background: root.can-play && on ? K.purple : K.l3;
+                        border-width: root.can-play && !on ? 1 * u : 0; border-color: K.pop-edge;
+                        animate background { duration: 150ms; easing: T.ease; }
+                        label := Text {
+                            text: root.play-label; color: root.can-play && parent.on ? #050505 : root.can-play ? T.t1 : T.t3;
+                            font-size: 28 * u; font-weight: 600;
+                        }
+                        // how far in you are (Resume)
+                        if root.hero-progress > 0 && root.can-play: Rectangle {
+                            x: 40 * u; y: parent.height - 16 * u; width: parent.width - 80 * u; height: 5 * u;
+                            border-radius: self.height / 2; background: #05050533;
+                            Rectangle { x: 0; width: max(parent.height, parent.width * root.hero-progress); border-radius: parent.border-radius; background: #050505; }
+                        }
+                    }
+                    KeyHint { u: u; key: "Back"; does: "close"; padding-top: 22 * u; padding-bottom: 22 * u; }
+                }
+                // the best pick is Play; the other services that carry the title, one Right press away
+                if root.choices.length > 0: Text {
+                    text: "Also on"; color: T.t3; font-size: 21 * u; font-weight: 600;
+                }
+                if root.choices.length > 0: HorizontalLayout {
+                    alignment: start; spacing: 16 * u;
+                    for c[i] in root.choices: Rectangle {
+                        property <bool> on: root.choice-index == i + 1;
+                        Hit { kind: "choice"; i: i + 1; }
+                        height: 64 * u; width: max(cn.preferred-width, cq.preferred-width) + 64 * u;
+                        border-radius: 18 * u;
+                        background: on ? K.pick : K.l2; border-width: (on ? 2 : 1) * u; border-color: on ? K.purple : K.hair;
+                        animate background { duration: 150ms; easing: T.ease; }
+                        cn := Text { x: 32 * u; y: 9 * u; text: c.name; color: on ? white : T.t1; font-size: 22 * u; font-weight: 600; }
+                        cq := Text { x: 32 * u; y: 37 * u; text: c.note; color: on ? T.t1 : T.t3; font-size: 16 * u; }
+                    }
+                }
+            }
+            }
+        }
+
+        // ---- the stage: big poster slot + the row. A row change slides it all in from the side you moved toward.
+        Rectangle {
+            y: (1 - root.row-t) * root.row-dir * 56 * u;
+            visible: !root.settings;
+            Rectangle { // glow + the whole row: one cached layer while only the stars move
+            cache-rendering-hint: (TitlePg.open && TitlePg.menu) || (root.shimmering && root.rest-key == root.con-key && (root.con-b ? root.t-b : root.t-a) >= 1); // the cards have landed, or the hold menu is over them
+            // the big slot's glow: a ready-made blur, tinted. A live drop shadow was blurred again offscreen at every new title.
+            if !root.header && root.cards.length > 0: Image {
+                x: 30 * u; y: (root.sy - 70) * u; width: 517 * u; height: 685 * u; image-fit: fill;
+                source: @image-url("stars/glow.png"); colorize: root.accent.mix(#000000, 0.55); opacity: 0.6;
+            }
+
+            // cover-flow: the focused card is the big one on the left, the rest queue up on the right
+            for c[i] in root.cards: Rectangle {
+                property <int> d: i - root.anchor;
+                /// the mouse points at it, away from the big slot: a silver rim, a touch bigger
+                property <bool> hot: i == root.focus-index && self.d > 0 && !root.header && !root.detail;
+                /// the big slot shows the focused title, whichever card it hangs on
+                property <float> prog: big && root.focus-index != root.anchor ? root.hero-progress : c.progress;
+                property <bool> big: self.d == 0 && !root.header;
+                property <bool> gone: (self.d < 0 && !root.header) || (root.detail && !self.big);
+                property <bool> near: root.header || root.detail || (self.d >= -2 && self.d <= 14);
+                x: (root.header ? root.q0 + self.d * root.qp : self.d < 0 ? -260 : self.d == 0 ? 120 : root.q0 + (min(self.d, 16) - 1) * root.qp - (self.hot ? root.qw * 0.03 : 0)) * u;   // past 16 a card is off the screen whatever its d: one fixed x, so a long row does not animate hundreds of off-screen cards on every key
+                y: (self.big || (self.d < 0 && !root.header) ? root.sy : root.qy - (self.hot ? root.qw * 0.09 : 0)) * u;
+                width: (self.big || (self.d < 0 && !root.header) ? 337 : self.hot ? root.qw * 1.06 : root.qw) * u;
+                height: self.width * 1.5;
+                property <float> shown: self.gone ? 0 : 1;
+                animate shown { duration: T.move; easing: T.ease; }
+                // never animate a binding on top of another animated value (row-t): the two chase each other
+                // the fade is applied to each leaf below, never as the card's own `opacity`: a card with opacity < 1 is drawn
+                // through an offscreen layer, and a row change fades thirteen of them at once (Mali-G31: frames over 40 ms)
+                property <float> a: self.shown * root.row-t;
+                visible: self.d >= (root.header ? 0 : -1) && self.x < root.W * u && self.a > 0;
+                animate x, y, width { duration: T.move; easing: T.ease; }
+                border-radius: (self.width > 200 * u ? 18 : 12) * u;
+                background: T.s2.with-alpha(self.a);
+                // only the cards on or just off the screen have their art / text / bars built: a long row (My List: 198) otherwise keeps
+                // ~2000 hidden items alive and every key press re-evaluates them (~70 ms a key)
+                if self.near: Rectangle {
+                    border-radius: parent.border-radius;
+                // a small card's shadow, ready-made too (each live one was an offscreen blur). Tall: the page there is black.
+                if !root.tall && !big: Image {
+                    x: -parent.width * 40 / 177; y: -parent.height * 40 / 267 + 6 * u; width: parent.width * 257 / 177; height: parent.height * 347 / 267;
+                    image-fit: fill; source: @image-url("stars/shadow.png"); opacity: 0.6 * a;   // baked black: a `colorize` is an offscreen copy per card
+                }
+                // until the art is here: the title on a quiet wash of its own colour
+                if c.poster.width == 0 && !c.site && !(big && root.hero-poster.width > 0): Rectangle {
+                    border-radius: parent.border-radius;
+                    background: @linear-gradient(168deg, c.tint.mix(#151515, 0.3).with-alpha(a) 0%, c.tint.mix(#0C0C0C, 0.1).with-alpha(a) 100%);
+                }
+                if c.poster.width == 0 && !c.soon && !c.site && !(big && root.hero-poster.width > 0): Text {
+                    x: 10 * u; width: parent.width - 20 * u; height: 100%;
+                    text: big ? root.hero-title : c.title; color: T.t2.with-alpha(a); font-size: (big ? 30 : 15) * u; font-weight: 500;
+                    wrap: word-wrap; horizontal-alignment: center; vertical-alignment: center;
+                }
+                // a My Sites tile: the site's colour, its icon (or a monogram in that colour) and its name. Everything is a
+                // share of the card's width, so it grows with the card when focus lands.
+                if c.site: Rectangle {
+                    opacity: a; // site tiles are few: a layer is fine
+                    border-radius: parent.border-radius; clip: true;
+                    background: @linear-gradient(168deg, c.tint.mix(#1A1A1A, 0.36) 0%, c.tint.mix(#0C0C0C, 0.16) 58%, c.tint.mix(#000000, 0.07) 100%);
+                    Rectangle {
+                        x: (parent.width - self.width) / 2; y: parent.height * 0.425 - self.height / 2;
+                        width: parent.width * 1.5; height: self.width;
+                        background: @radial-gradient(circle, c.tint.with-alpha(0.42) 0%, c.tint.with-alpha(0.14) 42%, c.tint.with-alpha(0) 70%);
+                    }
+                    Rectangle {
+                        property <bool> art: c.poster.width > 0;
+                        x: (parent.width - self.width) / 2; y: parent.height * 0.425 - self.height / 2;
+                        width: parent.width * 0.52; height: self.width; border-radius: self.width * 0.225;
+                        background: self.art ? transparent : @linear-gradient(160deg, c.tint.mix(white, 0.82) 0%, c.tint.mix(#000000, 0.72) 100%);
+                        if !self.art: Text {
+                            text: c.mark; color: #000000d9; font-size: parent.width * 0.56; font-weight: 700;
+                        }
+                        if !self.art: Rectangle { border-radius: parent.border-radius; border-width: 1 * u; border-color: #ffffff38; }
+                        Image {
+                            width: 100%; height: 100%; image-fit: contain;
+                            source: big && root.hero-poster.width > 0 ? root.hero-poster : c.poster;
+                        }
+                    }
+                    Text {
+                        x: parent.width * 0.06; y: parent.height * 0.425 + parent.width * 0.26 + parent.width * 0.075;
+                        width: parent.width * 0.88; horizontal-alignment: center; overflow: elide;
+                        text: c.title; color: #F5F5F5; font-size: parent.width * 0.055 + 7.6 * u; font-weight: 600;
+                    }
+                }
+                if !c.site: Rectangle {
+                    border-radius: parent.border-radius; clip: true;
+                    Image {
+                        // art that lands after the card is up fades in
+                        property <float> in: self.source.width > 0 ? 1 : 0;
+                        animate in { duration: 180ms; easing: ease-out; }
+                        width: 100%; height: 100%; image-fit: cover; opacity: a * self.in;
+                        source: big && root.hero-poster.width > 0 ? root.hero-poster : c.poster;
+                    }
+                    if prog > 0: Rectangle {
+                        opacity: a;
+                        y: parent.height * 0.62; height: parent.height * 0.38;
+                        background: @linear-gradient(180deg, #00000000 0%, #000000b3 100%);
+                    }
+                    // progress: a dark track with a hairline, the watched part in the accent, lit toward its head
+                    if prog > 0: Rectangle {
+                        opacity: a;
+                        x: (big ? 22 : 10) * u; y: parent.height - (big ? 28 : 15) * u;
+                        width: parent.width - 2 * self.x; height: (big ? 8 : 5) * u;
+                        border-radius: self.height / 2; background: #000000a6;
+                        border-width: 1 * u; border-color: #ffffff2e;
+                        Rectangle {
+                            x: 0; width: max(parent.height, parent.width * prog); border-radius: parent.border-radius;
+                            background: #EDEDED;
+                        }
+                        // the head: a bright bead where you stopped
+                        if big: Rectangle {
+                            x: max(parent.height, parent.width * prog) - self.width / 2 - 2 * u; y: (parent.height - self.height) / 2;
+                            width: 16 * u; height: self.width; border-radius: self.width / 2;
+                            background: white; border-width: 3 * u; border-color: #000000;
+                        }
+                    }
+                }
+                // a hairline rim so dark posters still read against a dark wall
+                Rectangle {
+                    border-radius: parent.border-radius; border-width: (big ? 2 : 1) * u;
+                    border-color: #ffffff.with-alpha((big ? 0.42 : 0.16) * a);
+                }
+                if hot: Rectangle {
+                    x: -5 * u; y: -5 * u; width: parent.width + 10 * u; height: parent.height + 10 * u;
+                    border-radius: 16 * u; border-width: 3 * u; border-color: #EDEDED;
+                }
+                if !root.detail && d >= 0: Hit { kind: big ? "hero" : "card"; i: i; width: parent.width + (big ? 0 : (root.qp - root.qw) * u); }
+                // the service it opens (Continue Watching and My List, which mix them all), as the badges of the other posters
+                if c.on != "" && !big: Rectangle {
+                    x: 6 * u; y: 6 * u; width: min(cs.preferred-width + 14 * u, parent.width - 12 * u); height: 26 * u; border-radius: 7 * u;
+                    background: #000000.with-alpha(0.8 * a);
+                    cs := Text { width: parent.width - 12 * u; horizontal-alignment: center; text: c.on; color: white.with-alpha(a); font-size: 15 * u; font-weight: 700; overflow: elide; }
+                }
+                // "Signed in": a small green check on a site card we hold a login for
+                if c.signed: Rectangle {
+                    opacity: a;
+                    width: (big ? 44 : 26) * u; height: self.width; x: parent.width - self.width - (big ? 14 : 6) * u; y: (big ? 14 : 6) * u;
+                    border-radius: self.width / 2; background: #2FBF71; border-width: 2 * u; border-color: #050505;
+                    Text { text: "✓"; color: #050505; font-size: (big ? 26 : 15) * u; font-weight: 700; }
+                }
+                }   // near
+            }
+
+            }
+
+            // the constellation: traced around the big poster once focus lands, in the title's accent
+            if !root.header && root.cards.length > 0: Constellation {
+                x: 120 * u; y: root.sy * u;
+                u: root.u; accent: root.acc-a; t: root.t-a; fade: root.fade-a; visible: root.fade-a > 0.01; phase: root.phase; shim: root.shim;
+            }
+            if !root.header && root.cards.length > 0: Constellation {
+                x: 120 * u; y: root.sy * u;
+                u: root.u; accent: root.acc-b; t: root.t-b; fade: root.fade-b; visible: root.fade-b > 0.01; phase: root.phase; shim: root.shim;
+            }
+
+            // the row's name over its queue, the count at the other end
+            if !root.header && !root.detail && root.row-name != "": HorizontalLayout {
+                x: root.q0 * u; y: (root.qy - 47) * u; height: 34 * u; spacing: 12 * u; alignment: start;
+                Rectangle { width: 4 * u; VerticalLayout { alignment: center; Rectangle { height: 22 * u; border-radius: 2 * u; background: #EDEDED.with-alpha(root.row-t); } } }
+                Text { text: root.row-name; vertical-alignment: center; color: T.t1.with-alpha(root.row-t); font-size: 25 * u; font-weight: 600; letter-spacing: -0.2 * u; }
+                // a service's row: can it play now?
+                if root.row-state == 1 || root.row-state == 2: VerticalLayout { alignment: center; padding-left: 8 * u;
+                    Rectangle { width: 10 * u; height: 10 * u; border-radius: 5 * u; background: (root.row-state == 1 ? #5ED39A : #F2B84B).with-alpha(root.row-t); } }
+                if root.row-state > 0: Text {
+                    text: root.row-state == 1 ? "Ready to play" : "Signed out  ·  sign in from Settings";
+                    vertical-alignment: center; color: T.t2.with-alpha(root.row-t); font-size: 20 * u; font-weight: 500;
+                }
+            }
+            // where you are in the row
+            if !root.header && !root.detail && root.cards.length > 1: Text {
+                x: (root.W - 120) * u - self.width; y: (root.qy - 47) * u; height: 34 * u; vertical-alignment: center;
+                text: (root.focus-index + 1) + " / " + root.row-len;
+                color: T.t3.with-alpha(root.hero-t); font-size: 20 * u; font-weight: 500;
+            }
+            // the mouse has no Left / Right keys: a page along the row, at the queue's two ends
+            for e in Ptr.on && !root.header && !root.detail ? [-1, 1] : []: Rectangle {
+                visible: e < 0 ? root.anchor > 0 : root.anchor + 10 < root.row-len;
+                x: (e < 0 ? root.q0 - 56 : root.W - 72) * u; y: (root.qy + root.qw * 0.75 - 26) * u; width: 52 * u; height: 52 * u; border-radius: 26 * u;
+                background: eh.hot ? #EDEDED : #000000d9; border-width: 1 * u; border-color: #ffffff40;
+                animate background { duration: 150ms; easing: T.ease; }
+                Path {
+                    width: 24 * u; height: 24 * u; viewbox-width: 24; viewbox-height: 24; stroke-width: 3 * u; stroke-line-cap: round;
+                    commands: e < 0 ? "M15 5 L8 12 L15 19" : "M9 5 L16 12 L9 19"; stroke: eh.hot ? #050505 : #EDEDED;
+                }
+                eh := Hit { kind: "page"; i: e; }
+            }
+            // what Down brings: a small chevron and the next row's name under the cards
+            if !root.header && !root.detail && root.next-row != "": HorizontalLayout {
+                x: (root.tall ? 120 : 520) * u; y: (root.tall ? root.sy + 533 : 1024 + L.dy) * u; height: 26 * u; spacing: 10 * u; alignment: start;
+                Path {
+                    width: 14 * u; height: 26 * u; viewbox-width: 14; viewbox-height: 26;
+                    commands: "M2 10 L7 15 L12 10"; stroke: T.t3.with-alpha(root.row-t); stroke-width: 2 * u; stroke-line-cap: round;
+                }
+                Text { text: root.next-row; vertical-alignment: center; color: (dn.hot ? white : T.t2).with-alpha(root.row-t); font-size: 21 * u; font-weight: 500; letter-spacing: 0.3 * u; }
+            }
+            dn := Hit {
+                enabled: !root.header && !root.detail && root.next-row != ""; visible: self.enabled;
+                x: (root.tall ? 120 : 520) * u; y: (root.tall ? root.sy + 523 : 1012 + L.dy) * u; width: 420 * u; height: 56 * u; kind: "next";
+            }
+        }
+
+        // ---- Settings: two tabs, Sign-ins and Sources. Up from the top of either reaches the tabs; Left/Right switch.
+        Rectangle {
+            opacity: root.settings ? 1 : 0;
+            visible: self.opacity > 0;
+            animate opacity { duration: T.move; easing: T.ease; }
+            background: #000000f0;
+            Text { x: (root.W - 120) * u - self.width; y: 50 * u; text: "Loon"; color: T.t1; font-size: 30 * u; font-weight: 500; }
+            HorizontalLayout {
+                x: 104 * u; y: 62 * u; height: 84 * u; spacing: 12 * u; alignment: start;
+                for t[i] in ["Sign-ins", "Sources"]: Rectangle {
+                    property <bool> cur: (i == 0 && root.signin) || (i == 1 && root.src-on);
+                    property <bool> on: cur && root.tabs-focus;
+                    Hit { kind: "tab"; i: i; }
+                    width: tl.preferred-width + 36 * u;
+                    border-radius: 20 * u;
+                    background: on ? K.purple : transparent;
+                    animate background { duration: 150ms; easing: T.ease; }
+                    tl := Text {
+                        x: 18 * u; y: 6 * u; text: t; font-size: 52 * u; font-weight: 600;
+                        color: on ? #050505 : cur ? white : #ffffff66;
+                        animate color { duration: T.move; easing: T.ease; }
+                    }
+                    Rectangle {
+                        x: 18 * u; y: parent.height - 8 * u; height: 4 * u; width: tl.preferred-width; border-radius: 2 * u;
+                        background: cur && !on ? K.purple : transparent;
+                    }
+                }
+            }
+        }
+
+        // ---- sign-ins: each service's own way in (src/signin.rs): its app, its sign-in page in our web app, or nothing to do.
+        // Left: every service by group with its state; right: the focused one's steps and its one button (OK).
+        Rectangle {
+            opacity: root.signin ? 1 : 0;
+            visible: self.opacity > 0;
+            animate opacity { duration: T.move; easing: T.ease; }
+            property <SignIn> cur: root.signins[root.signin-index];
+            property <color> dot: cur.state == 0 ? #5ED39A : cur.state == 1 ? #F2B84B : cur.state == 2 ? T.t3 : root.accent;
+            Text {
+                x: 120 * u; y: 156 * u; width: (root.W - 240) * u; color: T.t2; font-size: 22 * u; wrap: word-wrap;
+                text: "OK signs in the way each service works on this TV. Passwords stay on the service's own page.";
+            }
+            // the list (lib.rs keeps the focus inside its first 660 units), the focused service beside it or, tall, under it
+            Rectangle {
+                x: 0; y: (root.tall ? 260 : 214) * u; width: (root.lw + 180) * u; height: 840 * u; clip: true;
+                Rectangle {
+                    y: -root.signin-scroll * u; height: (root.signins-bottom + 40) * u;
+                    animate y { duration: T.move; easing: T.ease; }
+                    for s[i] in root.signins: Rectangle {
+                        property <bool> on: i == root.signin-index && !root.tabs-focus;
+                        Hit { kind: "sign"; i: i; }
+                        property <color> c: s.state == 0 ? #5ED39A : s.state == 1 ? #F2B84B : s.state == 2 ? T.t3 : root.accent;
+                        x: (on ? 112 : 120) * u; y: s.y * u; width: (root.lw + (on ? 16 : 0)) * u; height: 58 * u;
+                        border-radius: 16 * u;
+                        background: on ? K.pick : #ffffff0f;
+                        border-width: (on ? 3 : 1) * u; border-color: on ? K.purple : #ffffff1a;
+                        animate background, x, width { duration: 150ms; easing: T.ease; }
+                        if on: Lit { u: u; radius: 16 * u; }
+                        if s.label != "": Text {
+                            x: 8 * u; y: -40 * u; text: s.label; color: T.t2; font-size: 22 * u; font-weight: 600;
+                        }
+                        Text {
+                            x: 28 * u; width: 560 * u; height: 100%; vertical-alignment: center; overflow: elide;
+                            text: s.name; color: on ? white : T.t1; font-size: 24 * u; font-weight: 500;
+                        }
+                        // the state: a word at the right edge, a dot in the state's colour before it
+                        st := Text {
+                            x: parent.width - self.width - 28 * u; height: 100%; vertical-alignment: center;
+                            text: s.status; font-size: 20 * u; font-weight: s.state == 0 ? 600 : 400;
+                            color: on && s.state != 0 ? T.t1 : s.state == 0 ? #8FE3B0 : s.state == 1 ? T.t2 : T.t3;
+                        }
+                        Rectangle {
+                            x: st.x - 22 * u; y: (58 - 12) / 2 * u; width: 12 * u; height: 12 * u; border-radius: 6 * u;
+                            background: c;
+                        }
+                    }
+                }
+                Rectangle { y: 0; height: 44 * u; background: @linear-gradient(180deg, #000000 0%, #00000000 100%); visible: root.signin-scroll > 0; } // soft top edge over the scrolled list
+                Rectangle { y: parent.height - self.height; height: 44 * u; background: @linear-gradient(0deg, #000000 0%, #00000000 100%); visible: root.signin-scroll + 840 < root.signins-bottom; } // and the bottom one
+            }
+            // the focused service: what OK does, step by step, and the one button
+            Popover {
+                u: u;
+                x: (root.tall ? 120 : root.W - 680) * u; y: (L.near ? 1110 : root.tall ? 1130 : 214) * u;
+                width: (root.tall ? root.W - 240 : 560) * u;
+                // ends under its content
+                height: min((root.tall ? root.H - (L.near ? 1150 : 1190) : 790 + L.dy) * u, max(360 * u, sbox.preferred-height + 10 * u));
+                animate height { duration: 150ms; easing: T.ease; }
+                sbox := VerticalLayout {
+                    padding: 40 * u; padding-top: 34 * u; spacing: 14 * u; alignment: start;
+                    Text { text: cur.name; color: white; font-size: 40 * u; font-weight: 700; overflow: elide; }
+                    HorizontalLayout {
+                        spacing: 10 * u; alignment: start;
+                        Rectangle {
+                            width: 12 * u; VerticalLayout { alignment: center; Rectangle { height: 12 * u; border-radius: 6 * u; background: dot; animate background { duration: 150ms; easing: T.ease; } } }
+                        }
+                        Text { text: cur.status; color: T.t2; font-size: 20 * u; }
+                    }
+                    Rectangle { height: 6 * u; }
+                    Text { text: cur.title; color: T.t1; font-size: 26 * u; font-weight: 600; wrap: word-wrap; }
+                    for l in cur.intro: Text { text: l; color: T.t2; font-size: 20 * u; wrap: word-wrap; }
+                    // the steps, numbered: they are a sequence
+                    for l[i] in cur.steps: Rectangle {
+                        height: max(30 * u, tx.preferred-height);
+                        Rectangle {
+                            x: 0; y: 0; width: 30 * u; height: 30 * u; border-radius: 15 * u;
+                            background: #EDEDED26; border-width: 1 * u; border-color: #EDEDED66;
+                            Text { text: i + 1; color: #F0F0F0; font-size: 16 * u; font-weight: 700; }
+                        }
+                        tx := Text { x: 44 * u; y: 1 * u; width: parent.width - 44 * u; text: l; color: T.t1; font-size: 21 * u; wrap: word-wrap; }
+                    }
+                    for l in cur.notes: Callout { u: u; text: l; }
+                    Rectangle { height: 8 * u; }
+                    // an app's code page: scan it instead of typing the address
+                    if root.qr.width > 0 && cur.page != "": HorizontalLayout {
+                        spacing: 22 * u; alignment: start;
+                        Rectangle {
+                            width: 172 * u; height: 172 * u; border-radius: 14 * u; background: white;
+                            Image { x: 10 * u; y: 10 * u; width: 152 * u; height: 152 * u; source: root.qr; image-rendering: pixelated; }
+                        }
+                        VerticalLayout {
+                            alignment: center; spacing: 6 * u;
+                            Text { text: "Code page"; color: T.t3; font-size: 18 * u; }
+                            Text { text: cur.page; color: T.t1; font-size: 22 * u; font-weight: 600; wrap: word-wrap; }
+                        }
+                    }
+                    if cur.button != "": HorizontalLayout {
+                        alignment: start;
+                        Rectangle {
+                            Hit { kind: "signok"; }
+                            height: 60 * u; width: min(480 * u, bt.preferred-width + 64 * u);
+                            border-radius: self.height / 2; background: root.tabs-focus ? #ffffff1f : K.purple;
+                            animate background { duration: 150ms; easing: T.ease; }
+                            bt := Text { text: "OK   " + cur.button; color: root.tabs-focus ? white : #050505; font-size: 22 * u; font-weight: 600; overflow: elide; }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- sources: the free services and your own sites, each switched on one by one. Select switches; Right reaches
+        // the row's second button (Remove behind a confirm, or the website / the app).
+        Rectangle {
+            opacity: root.src-on ? 1 : 0;
+            visible: self.opacity > 0;
+            animate opacity { duration: T.move; easing: T.ease; }
+            Text {
+                x: 120 * u; y: 156 * u; width: (root.tall ? root.W - 240 : 1440) * u; color: T.t2; font-size: 22 * u; wrap: word-wrap;
+                text: "Only sources that are on show up on Home, in Play and in Sign-ins. Sites open in our own player.";
+            }
+            Text {
+                x: (root.W - 120) * u - self.width; y: (root.tall ? 248 : 150) * u; text: root.source-count; color: T.t1; font-size: 28 * u; font-weight: 600;
+            }
+            for b[i] in ["Turn on all", "Turn off all"]: Rectangle {
+                property <bool> on: root.source-index == 0 && root.source-col == i && !root.tabs-focus;
+                Hit { kind: "src"; j: i; }
+                x: (120 + i * 236) * u; y: (root.tall ? 240 : 210) * u; width: 220 * u; height: 58 * u; border-radius: 29 * u;
+                background: on ? K.purple : #ffffff14; border-width: 1 * u; border-color: on ? K.purple : #ffffff1f;
+                animate background { duration: 150ms; easing: T.ease; }
+                Text { text: b; color: on ? #050505 : T.t1; font-size: 22 * u; font-weight: 600; }
+            }
+            // the row's right-hand parts keep their distance from its end; a tall row drops the detail column
+            Rectangle {
+                x: 0; y: (root.tall ? 326 : 296) * u; width: 100%; height: (root.source-win + 60) * u; clip: true;
+                Rectangle {
+                    y: -root.source-scroll * u; height: (root.sources-bottom + 40) * u;
+                    animate y { duration: T.move; easing: T.ease; }
+                    // only while it shows: a list in a hidden part is still walked every frame (9 % of the home's, 2026-12-21)
+                    for r[i] in root.src-on ? root.sources : []: Rectangle {
+                        property <bool> here: root.source-index == i + 1 && !root.tabs-focus;
+                        property <bool> on: self.here && root.source-col == 0;
+                        property <bool> act: self.here && root.source-col == 1;
+                        Hit { kind: "src"; i: i + 1; }
+                        x: (on ? 112 : 120) * u; y: r.y * u; width: ((on ? 1696 : 1680) + root.rs) * u; height: 58 * u;
+                        border-radius: 16 * u;
+                        background: on ? K.pick : self.here ? #ffffff17 : #ffffff0f;
+                        border-width: (on ? 3 : self.here ? 2 : 1) * u; border-color: on ? K.purple : self.here ? K.purple.with-alpha(0.45) : #ffffff1a;
+                        animate background, x, width { duration: 150ms; easing: T.ease; }
+                        if on: Lit { u: u; radius: 16 * u; }
+                        if r.label != "": Text {
+                            x: 8 * u; y: -40 * u; text: r.label; color: T.t2; font-size: 22 * u; font-weight: 600;
+                        }
+                        Text {
+                            x: 28 * u; width: (root.tall ? (r.signed ? 180 : 340) : 520) * u; height: 100%; vertical-alignment: center; overflow: elide;
+                            text: r.name; color: on ? white : T.t1; font-size: 24 * u; font-weight: 500;
+                        }
+                        Text {
+                            x: 560 * u; width: ((r.signed ? 480 : 640) + root.rs) * u; height: 100%; vertical-alignment: center; overflow: elide;
+                            visible: !root.tall;
+                            text: r.detail; color: on ? T.t2 : T.t3; font-size: 21 * u;
+                        }
+                        // "Signed in" badge: we hold a working login for this site
+                        if r.signed: Rectangle {
+                            x: (1056 + root.rs) * u; y: (58 - 32) / 2 * u; width: 148 * u; height: 32 * u; border-radius: 16 * u;
+                            background: #2FBF7133; border-width: 1 * u; border-color: #2FBF7199;
+                            Text { text: "✓ Signed in"; color: #8FE3B0; font-size: 17 * u; font-weight: 600; }
+                        }
+                        // the on/off pill: a track with a knob, accent when on
+                        Rectangle {
+                            x: (1224 + root.rs) * u; y: (58 - 36) / 2 * u; width: 96 * u; height: 36 * u; border-radius: 18 * u;
+                            background: r.on ? K.purple : #ffffff1a;
+                            border-width: r.on ? 0 : 1 * u; border-color: #ffffff33;
+                            animate background { duration: T.move; easing: T.ease; }
+                            Rectangle {
+                                x: (r.on ? 64 : 4) * u; y: 4 * u; width: 28 * u; height: 28 * u; border-radius: 14 * u;
+                                background: r.on ? #050505 : T.t2;
+                                animate x { duration: T.move; easing: T.ease; }
+                            }
+                        }
+                        Text {
+                            x: (1336 + root.rs) * u; height: 100%; vertical-alignment: center; width: 60 * u;
+                            text: r.on ? "On" : "Off"; color: on ? white : r.on ? T.t1 : T.t3; font-size: 20 * u; font-weight: 600;
+                        }
+                        // second button
+                        Rectangle {
+                            x: parent.width - self.width - 10 * u; y: 7 * u; height: 44 * u; width: at.preferred-width + 40 * u;
+                            border-radius: 22 * u;
+                            background: act ? K.purple : transparent; border-width: 1 * u;
+                            border-color: act ? K.purple : #ffffff26;
+                            animate background { duration: 150ms; easing: T.ease; }
+                            Hit { kind: "src"; i: i + 1; j: 1; }
+                            at := Text { text: r.action; color: act ? #050505 : on ? T.t1 : T.t2; font-size: 18 * u; font-weight: 500; }
+                        }
+                    }
+                    if root.sites-hint-y >= 0: Text {
+                        x: 128 * u; y: (root.sites-hint-y - 40) * u; text: "Your sites"; color: T.t2; font-size: 22 * u; font-weight: 600;
+                    }
+                    if root.sites-hint-y >= 0: Text {
+                        x: 128 * u; y: (root.sites-hint-y + 12) * u; color: T.t2; font-size: 22 * u;
+                        text: "No sites yet. Add bookmarks in Looney Remote on your laptop, then Push to TV.";
+                    }
+                }
+                Rectangle { y: 0; height: 30 * u; background: @linear-gradient(180deg, #000000 0%, #00000000 100%); visible: root.source-scroll > 60; } // soft top edge over the scrolled list
+            }
+            // Remove asks first
+            Rectangle {
+                opacity: root.confirm-name != "" ? 1 : 0;
+                visible: self.opacity > 0;
+                animate opacity { duration: 200ms; easing: T.ease; }
+                background: #000000b3;
+                Popover {
+                    u: u; shown: root.confirm-name != "";
+                    x: (root.W - 800) / 2 * u; y: ((root.H - 330) / 2 - (root.confirm-name != "" ? 35 : 5)) * u; width: 800 * u; height: 330 * u;
+                    animate y { duration: T.move; easing: T.ease; }
+                    Text { x: 56 * u; y: 48 * u; width: 690 * u; text: "Remove " + root.confirm-name + "?"; color: white; font-size: 40 * u; font-weight: 600; overflow: elide; }
+                    Text {
+                        x: 56 * u; y: 112 * u; width: 690 * u; wrap: word-wrap; color: T.t2; font-size: 22 * u;
+                        text: "It leaves My Sites and this list. To get it back, take it out of Looney Remote's list, push, then add it again.";
+                    }
+                    Hit { x: 280 * u; y: 226 * u; width: 460 * u; height: 64 * u; kind: "keep"; }
+                    Rectangle {
+                        Hit { kind: "remove"; }
+                        x: 56 * u; y: 226 * u; width: 200 * u; height: 64 * u; border-radius: 32 * u;
+                        background: T.t1; border-width: 3 * u; border-color: #FF6B6B;
+                        Text { text: "Remove"; color: T.ink; font-size: 24 * u; font-weight: 600; }
+                    }
+                    HorizontalLayout {
+                        x: 284 * u; y: 242 * u; height: 32 * u; spacing: 24 * u; alignment: start;
+                        KeyHint { u: u; key: "OK"; does: "remove"; }
+                        KeyHint { u: u; key: "Back"; does: "keep it"; }
+                    }
+                }
+            }
+        }
+
+    }
+
+    Text { x: 24 * u; y: 16 * u; text: root.perf; color: #7CFFB2; font-size: 20 * u; }
+
+    pages := PagesView {
+        u: u; clock: root.clock; date: root.date; wallpaper: root.wallpaper;
+        backdrop: !root.has-backdrop ? root.no-art : root.show-b ? root.backdrop-b : root.backdrop-a;
+    }
+
+    // ---- toast
+    Image {
+        x: (parent.width - toast-text.preferred-width - 96 * u) / 2 - 120px; y: (root.H - (root.toast != "" ? 120 : 90)) * u - 120px + 14 * u;
+        width: toast-text.preferred-width + 96 * u + 240px; height: 68 * u + 240px;
+        source: @image-url("shadow.png", nine-slice(120)); opacity: root.toast != "" ? 0.8 : 0;
+        animate opacity, y { duration: T.move; easing: K.expo; }
+    }
+    Rectangle {
+        property <bool> on: root.toast != "";
+        x: (parent.width - self.width) / 2; y: (root.H - (on ? 120 : 90)) * u;
+        width: toast-text.preferred-width + 96 * u; height: 68 * u; border-radius: 22 * u;
+        background: K.pop; border-width: 1 * u; border-color: K.pop-edge;
+        opacity: on ? 1 : 0;
+        animate opacity, y { duration: T.move; easing: K.expo; }
+        Rectangle { x: 28 * u; y: (parent.height - self.height) / 2; width: 10 * u; height: self.width; border-radius: self.width / 2; background: K.purple; }
+        toast-text := Text { x: 56 * u; text: root.toast; color: T.t1; font-size: 24 * u; font-weight: 500; }
+    }
+    }
+
+    Timer {
+        interval: root.toast-time;
+        running: root.toast != "";
+        triggered => { root.toast = ""; root.toast-time = 3s; }
+    }
+}

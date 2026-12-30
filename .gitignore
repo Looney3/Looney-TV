@@ -1,0 +1,26 @@
+# builds
+target/
+dist/
+*.pdb
+
+# never upload: personal data, logins, keys
+*.db
+*.db.bak
+*.db-journal
+*.log
+.env*
+profiles.json
+peer.json
+svc.json
+sites.json
+signed-in.json
+signed-out.json
+cookies*
+*.keystore
+*.jks
+*.pem
+*.tgz
+
+# app files go on the Releases page, not in here
+*.apk
+*.zip

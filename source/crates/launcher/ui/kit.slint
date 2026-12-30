@@ -1,0 +1,338 @@
+// Shared pieces for the browse-and-play pages (title, search, 4K, live, sports, settings, ambient).
+// Same tokens and motion as app.slint: one 240 ms ease-out, no springs, no tilt; the wallpaper never reacts.
+
+export global K {
+    out property <color> bg: #000000;
+    out property <color> window: #000000;
+    out property <color> s2: #151515;
+    out property <color> glass: #ffffff14;
+    out property <color> rim: #ffffff1f;
+    // text: neutral, the mute grey is the floor for any text
+    out property <color> t1: #F0F0F0;
+    out property <color> t2: #B4B4B4;
+    out property <color> t3: #8C8C8C;
+    out property <color> ink: #050505;
+    out property <color> red: #FF3B4E;
+    out property <color> accent: #EDEDED;
+    out property <color> purple: #EDEDED;
+    // the gaming PC's shell (Nocturne, Obsidian.cs): true black, one even hairline, plain round corners. No bevel, no lit
+    // edge, no blur, no moving shine: the user dislikes them. What has focus fills with silver; colour comes from the art
+    out property <color> l1: #000000;
+    out property <color> l2: #0D0D0D;
+    out property <color> l3: #1A1A1A;
+    out property <color> pop: root.l1;
+    out property <color> pop-edge: #ffffff2b;
+    out property <color> hair: #ffffff1a;
+    out property <color> pick: #ffffff1c;
+    out property <easing> ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+    // panel in: expo-out
+    out property <easing> expo: cubic-bezier(0.16, 1, 0.3, 1);
+    out property <duration> move: 240ms;
+}
+
+/// The mouse / air mouse (src/point.rs). `on`: it is what the viewer uses now; any key turns it off, a real move back on.
+export global Ptr {
+    in-out property <bool> on;
+    callback moved(string, int, int);
+    callback tap(string, int, int);
+    callback wheel(float, float);
+}
+
+/// What the pointer can point at: put it over a tile. A move over it and a click on it go to src/point.rs by `kind` and place.
+/// The wheel passes through to the area behind everything (app.slint).
+export component Hit inherits TouchArea {
+    in property <string> kind;
+    in property <int> i;
+    in property <int> j;
+    out property <bool> hot: self.has-hover && Ptr.on;
+    mouse-cursor: pointer;
+    pointer-event(e) => { if (e.kind == PointerEventKind.move) { Ptr.moved(root.kind, root.i, root.j); } }
+    clicked => { Ptr.tap(root.kind, root.i, root.j); }
+}
+
+/// The canvas in units (app.slint sets it): 1920 x 1080 on a 16:9 screen. Wider or squarer screens add width or
+/// height (`dx`, `dy`: the pages fill it, nothing is letterboxed); a portrait screen (the X96 turned by Android, or the
+/// launcher turning itself on the Fire TV Stick) gets a canvas 1080 wide, and `tall` switches the pages to their tall
+/// layouts: the head on top, the spotlight above the list or rows, fewer but bigger cards.
+export global L {
+    in-out property <float> w: 1920;
+    in-out property <float> h: 1080;
+    out property <bool> tall: h > w;
+    // tall, but nearly square (half of an ultrawide on its side: 1407 x 1680): the Live and Sports guides go side by side again, as
+    // on 16:9, drawn `nk` as big to fit across
+    out property <bool> near: tall && w > h * 0.75;
+    out property <float> nk: near ? w / 1900 : 1;
+    out property <float> dx: w - 1920;
+    out property <float> dy: h - 1080;
+}
+
+/// A poster tile anywhere outside the home row.
+export struct PCard { title: string, sub: string, poster: image, badge: string, progress: float, note: string }
+export struct PRow { title: string, items: [PCard] }
+
+export struct Hint { key: string, does: string }
+
+/// A key cap and what it does ("OK" choose): the hint line at the foot of a popover.
+export component KeyHint inherits HorizontalLayout {
+    in property <length> u;
+    in property <string> key;
+    in property <string> does;
+    spacing: 10 * root.u;
+    alignment: start;
+    Rectangle {
+        width: max(32 * root.u, k.preferred-width + 20 * root.u); height: 32 * root.u; border-radius: 8 * root.u;
+        background: K.l3; border-width: 1 * root.u; border-color: K.hair;
+        Rectangle { x: 1 * root.u; y: parent.height - 3 * root.u; width: parent.width - 2 * root.u; height: 2 * root.u; border-radius: 1 * root.u; background: #00000080; }
+        k := Text { text: root.key; color: K.t1; font-size: 17 * root.u; font-weight: 600; }
+    }
+    Text { text: root.does; color: K.t2; font-size: 20 * root.u; vertical-alignment: center; }
+}
+
+/// A row of key hints.
+export component Hints inherits HorizontalLayout {
+    in property <length> u;
+    in property <[Hint]> keys;
+    spacing: 30 * root.u; alignment: start;
+    for h in root.keys: KeyHint { u: root.u; key: h.key; does: h.does; }
+}
+
+/// Page title, its one-line help and the clock, top left / top right like the home screen.
+export component PageHead inherits Rectangle {
+    in property <length> u;
+    in property <string> title;
+    in property <string> help;
+    in property <string> clock;
+    Text { x: 120 * root.u; y: 60 * root.u; text: root.title; color: white; font-size: 52 * root.u; font-weight: 700; letter-spacing: -1 * root.u; }
+    in property <[Hint]> keys;
+    if root.keys.length == 0: Text { x: 122 * root.u; y: 132 * root.u; width: (L.w - 242) * root.u; text: root.help; color: K.t3; font-size: 21 * root.u; overflow: elide; }
+    if root.keys.length > 0: Hints { x: 122 * root.u; y: 128 * root.u; height: 32 * root.u; u: root.u; keys: root.keys; }
+    Text { x: (L.w - 120) * root.u - self.width; y: 50 * root.u; text: "Loon"; color: K.t1; font-size: 30 * root.u; font-weight: 500; }
+}
+
+/// A pill: focused = solid light, current = glass, otherwise outline only.
+export component Pill inherits Rectangle {
+    in property <length> u;
+    in property <string> text;
+    in property <bool> focused;
+    in property <bool> current;
+    in property <bool> dot;
+    in property <length> size: 24 * root.u;
+    width: label.preferred-width + (root.dot ? 74 : 56) * root.u;
+    height: 56 * root.u;
+    border-radius: self.height / 2;
+    background: root.focused ? K.purple : root.current ? #ffffff26 : #ffffff0d;
+    border-width: root.focused ? 0 : 1 * root.u;
+    border-color: root.current ? #ffffff40 : #ffffff1a;
+    animate background { duration: 150ms; easing: K.ease; }
+    if root.dot: Rectangle {
+        x: 24 * root.u; y: (parent.height - self.height) / 2; width: 12 * root.u; height: self.width; border-radius: self.width / 2;
+        background: K.red;
+    }
+    label := Text {
+        x: (root.dot ? 46 : 28) * root.u;
+        text: root.text; color: root.focused ? #050505 : root.current ? white : K.t2;
+        font-size: root.size; font-weight: root.focused || root.current ? 600 : 500;
+    }
+}
+
+/// The focus ring of the cards: a crisp accent ring outset past a solid dark gap (so it reads on any poster), and a
+/// faint outer halo. Fades in (`on` 0..1); put it last inside the thing.
+export component Ring inherits Rectangle {
+    in property <length> u;
+    in property <float> on;
+    in property <length> radius: 16 * root.u;
+    in property <color> tint: K.purple;
+    Rectangle {
+        x: -4 * root.u; y: -4 * root.u; width: parent.width + 8 * root.u; height: parent.height + 8 * root.u;
+        border-radius: root.radius + 4 * root.u; border-width: 4 * root.u; border-color: K.l1;
+        opacity: root.on; visible: root.on > 0.01;
+    }
+    Rectangle {
+        x: -8 * root.u; y: -8 * root.u; width: parent.width + 16 * root.u; height: parent.height + 16 * root.u;
+        border-radius: root.radius + 8 * root.u; border-width: 4 * root.u; border-color: root.tint;
+        opacity: root.on; visible: root.on > 0.01;
+    }
+    Rectangle {
+        x: -10 * root.u; y: -10 * root.u; width: parent.width + 20 * root.u; height: parent.height + 20 * root.u;
+        border-radius: root.radius + 10 * root.u; border-width: 2 * root.u; border-color: root.tint.with-alpha(0.3);
+        opacity: root.on; visible: root.on > 0.01;
+    }
+}
+
+export component Poster inherits Rectangle {
+    in property <length> u;
+    in property <PCard> c;
+    in property <bool> focused;
+    border-radius: 12 * root.u;
+    background: K.s2;
+    if root.c.poster.width == 0: Text {
+        x: 10 * root.u; width: parent.width - 20 * root.u; height: 100%;
+        text: root.c.title; color: K.t2; font-size: 17 * root.u; font-weight: 500;
+        wrap: word-wrap; horizontal-alignment: center; vertical-alignment: center;
+    }
+    Rectangle {
+        border-radius: parent.border-radius; clip: true;
+        Image { width: 100%; height: 100%; image-fit: cover; source: root.c.poster; }
+        if root.c.progress > 0: Rectangle {
+            x: 10 * root.u; y: parent.height - 14 * root.u; width: parent.width - 20 * root.u; height: 5 * root.u;
+            border-radius: self.height / 2; background: #ffffff40;
+            Rectangle { x: 0; width: max(parent.height, parent.width * root.c.progress); border-radius: parent.border-radius; background: K.purple; }
+        }
+    }
+    if root.c.badge != "": Rectangle {
+        x: 8 * root.u; y: 8 * root.u; width: b.preferred-width + 16 * root.u; height: 28 * root.u; border-radius: 7 * root.u;
+        background: #000000c8;
+        b := Text { text: root.c.badge; color: white; font-size: 16 * root.u; font-weight: 700; }
+    }
+    Ring { u: root.u; on: root.focused ? 1 : 0; radius: 12 * root.u; }
+    Rectangle { border-radius: parent.border-radius; border-width: 1 * root.u; border-color: #ffffff1c; }
+}
+
+/// One labelled row of posters that scrolls so the focused card stays in view (fixed 180-unit pitch).
+export component PosterRow inherits Rectangle {
+    in property <length> u;
+    in property <PRow> data;
+    in property <int> at;
+    in property <bool> active;
+    in property <length> left: 120 * root.u;
+    in property <length> card-w: 160 * root.u;
+    /// the card before the first one peeks in at the left edge (off where something sits left of the row)
+    in property <bool> peek: true;
+    property <length> pitch: root.card-w + 24 * root.u;
+    // the focus rests on the sixth card, or further left when fewer fit (a tall screen): the next ones stay in view
+    property <int> lead: max(1, min(5, floor(((L.w - 120) * root.u - root.left) / root.pitch) - 1));
+    property <int> first: max(0, root.at - root.lead);
+    height: root.card-w * 1.5 + 104 * root.u;
+    Text {
+        x: root.left; y: 0; text: root.data.title; color: root.active ? white : K.t2;
+        font-size: 26 * root.u; font-weight: 600;
+    }
+    for c[i] in root.data.items: Rectangle {
+        property <int> d: i - root.first;
+        x: root.left + d * root.pitch;
+        y: 50 * root.u;
+        width: root.card-w; height: root.card-w * 1.5;
+        visible: d >= (root.peek ? -1 : 0) && self.x < L.w * root.u;
+        animate x { duration: K.move; easing: K.ease; }
+        Poster { u: root.u; c: c; focused: root.active && i == root.at; }
+        Text {
+            y: parent.height + 10 * root.u; width: parent.width; height: 54 * root.u;
+            text: root.active && i == root.at ? c.title : c.sub; color: root.active && i == root.at ? white : K.t2;
+            font-size: 20 * root.u; font-weight: 500; wrap: word-wrap; overflow: elide; vertical-alignment: top;
+        }
+    }
+    // the focused title's story in one line under the row (title page rows; the other pages have a spotlight)
+    if root.active && root.at < root.data.items.length && root.data.items[root.at].note != "": Text {
+        x: root.left; y: 50 * root.u + root.card-w * 1.5 + 76 * root.u; width: (L.w - 120) * root.u - root.left; height: 30 * root.u;
+        text: root.data.items[root.at].note; color: K.t2; font-size: 20 * root.u; overflow: elide;
+    }
+}
+
+/// A category chip in the hub's glass (Live guide, Sports): current = lit glass, focused = purple with dark ink and a
+/// small lift, like the home pills.
+export component Chip inherits Rectangle {
+    in property <length> u;
+    in property <string> text;
+    in property <bool> focused;
+    in property <bool> current;
+    width: label.preferred-width + 52 * root.u;
+    height: 56 * root.u;
+    property <float> lift: root.focused ? 1.06 : 1;
+    animate lift { duration: K.move; easing: K.ease; }
+    Rectangle {
+        transform-scale: root.lift;
+        border-radius: self.height / 2;
+        background: root.focused ? K.purple : root.current ? #ffffff26 : #0C0C0C99;
+        border-width: root.focused ? 0 : 1.5 * root.u;
+        border-color: root.current ? #ffffff4d : #ffffff1a;
+        animate background { duration: 180ms; easing: K.ease; }
+        label := Text {
+            text: root.text; color: root.focused ? #050505 : root.current ? white : K.t2;
+            font-size: 23 * root.u; font-weight: root.focused || root.current ? 600 : 500;
+            animate color { duration: 180ms; easing: K.ease; }
+        }
+    }
+}
+
+/// The red LIVE tag.
+export component LiveTag inherits Rectangle {
+    in property <length> u;
+    in property <string> text: "LIVE";
+    width: t.preferred-width + 38 * root.u; height: 32 * root.u; border-radius: 8 * root.u;
+    background: K.red;
+    Rectangle { x: 10 * root.u; y: (parent.height - self.height) / 2; width: 10 * root.u; height: self.width; border-radius: self.width / 2; background: white; }
+    t := Text { x: 28 * root.u; text: root.text; color: white; font-size: 17 * root.u; font-weight: 700; letter-spacing: 1 * root.u; }
+}
+
+/// The clock and date in a glass capsule (top right of the Live guide and Sports).
+export component ClockPill inherits Rectangle {
+    in property <length> u;
+    in property <string> time;
+    in property <string> date;
+    width: tm.preferred-width + dt.preferred-width + 88 * u;
+    height: 82 * u;
+    background: #0C0C0C99; border-radius: self.height / 2; border-width: 1.5 * u; border-color: #ffffff1a;
+    tm := Text { x: 32 * u; y: (82 - 50) / 2 * u; height: 50 * u; vertical-alignment: center; text: root.time; color: #F5F5F5; font-size: 40 * u; font-weight: 600; }
+    dt := Text { x: tm.x + tm.preferred-width + 24 * u; y: (82 - 50) / 2 * u + 2 * u; height: 50 * u; vertical-alignment: center; text: root.date; color: #F5F5F5; font-size: 29 * u; }
+}
+
+/// A floating panel: opaque L1, hairline rim with a lit top, a deep soft shadow; pops in (240 ms expo-out, scale
+/// 0.96 -> 1) when `shown`.
+export component Popover inherits Rectangle {
+    in property <length> u;
+    in property <bool> shown: true;
+    property <float> p: root.shown ? 1 : 0;
+    animate p { duration: K.move; easing: K.expo; }
+    opacity: root.p;
+    visible: root.p > 0.005;
+    transform-scale: 0.96 + 0.04 * root.p;
+    // the shadow is a pre-blurred nine-slice texture: a live drop-shadow is re-blurred on every frame anything moves
+    // (33 fps in the hold menu on the Fire TV Stick)
+    Image { x: -120px; y: -120px + 24 * root.u; width: parent.width + 240px; height: parent.height + 240px; source: @image-url("shadow.png", nine-slice(120)); }
+    Rectangle { border-radius: 22 * root.u; background: K.pop; }
+    Rectangle { border-radius: 22 * root.u; border-width: 1 * root.u; border-color: K.pop-edge; }
+    @children
+}
+
+/// The raised-glass edge of a focused plate: a lit top edge and a faint inner hairline (static). Put it last inside.
+export component Lit inherits Rectangle {
+    in property <length> u;
+    in property <length> radius: 12 * root.u;
+    Rectangle { x: 1 * root.u; y: 1 * root.u; width: parent.width - 2 * root.u; height: parent.height - 2 * root.u; border-radius: root.radius - 1 * root.u; border-width: 1 * root.u; border-color: #ffffff0f; }
+}
+
+/// One command-palette line: the pick gets a neutral wash, a card hairline and a 3 x 18 accent bar on its left.
+export component PickRow inherits Rectangle {
+    in property <length> u;
+    in property <bool> picked;
+    in property <color> accent: K.purple;
+    border-radius: 14 * root.u;
+    background: root.picked ? K.pick : transparent;
+    border-width: 1 * root.u; border-color: root.picked ? K.hair : transparent;
+    animate background { duration: 120ms; easing: K.ease; }
+    Rectangle {
+        x: 6 * root.u; y: (parent.height - 18 * root.u) / 2; width: 3 * root.u; height: 18 * root.u; border-radius: 1.5 * root.u;
+        background: root.accent; opacity: root.picked ? 1 : 0;
+        animate opacity { duration: 120ms; }
+    }
+    @children
+}
+
+
+/// An Obsidian-style callout: a tinted block, a bar on its left and an icon; purple = a tip, amber (`warn`) = a warning.
+export component Callout inherits Rectangle {
+    in property <length> u;
+    in property <string> text;
+    in property <bool> warn;
+    property <color> c: root.warn ? #F2B84B : K.purple;
+    height: max(56 * root.u, t.preferred-height + 28 * root.u);
+    border-radius: 12 * root.u; clip: true;
+    background: root.c.with-alpha(0.12);
+    Rectangle { x: 0; width: 4 * root.u; background: root.c; }
+    Path {
+        x: 20 * root.u; y: 17 * root.u; width: 22 * root.u; height: 22 * root.u; viewbox-width: 24; viewbox-height: 24;
+        commands: root.warn ? "M12 3 L22 20 H2 Z M12 10 V14 M12 17 V17.5" : "M12 3 A9 9 0 1 1 11.99 3 Z M12 11 V17 M12 7.5 V8";
+        stroke: root.c.mix(white, 0.7); stroke-width: 2.2 * root.u; fill: transparent;
+    }
+    t := Text { x: 56 * root.u; y: 14 * root.u; width: parent.width - 76 * root.u; text: root.text; color: K.t1; font-size: 21 * root.u; wrap: word-wrap; }
+}

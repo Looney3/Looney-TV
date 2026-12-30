@@ -1,0 +1,197 @@
+// Search, in the home's language: the focused result (else the top hit) is a spotlight on its own backdrop like the
+// home hero (eyebrow, big title, meta, two lines of story), the remote keyboard on the left over the scrim, results as
+// a poster row underneath. Empty query: Continue watching and the recent searches. Driven by src/pages/search.rs.
+//
+// Cost on the box: the backdrop is one pre-scrimmed opaque texture (images::bake_title, shared with the title page);
+// a new one fades in once (300 ms), nothing runs while idle.
+import { K, L, Chip, PCard, PRow, PageHead, PosterRow, Lit, Ring } from "kit.slint";
+import { VoicePg } from "voice.slint";
+
+export global SearchPg {
+    in property <bool> open;
+    in property <string> query;
+    in property <[string]> keys;
+    in property <int> kcols: 6;
+    in property <int> key;
+    in property <bool> in-keys: true;
+    in property <string> chips-title;
+    in property <[string]> chips;
+    in property <int> chip: -1;
+    in property <[PRow]> rows;
+    /// per row: 0 = posters, 1 = 16:9 pictures (YouTube), 2 = 16:9 with a logo inside (channels)
+    in property <[int]> kinds;
+    in property <int> row: -1;
+    in property <int> col;
+    in property <string> status;
+    // the spotlight
+    in property <string> spot-title;
+    in property <string> spot-eyebrow;
+    in property <string> spot-meta;
+    in property <string> spot-summary;
+    in property <color> accent: K.accent;
+    in property <image> backdrop;
+    /// the backdrop URL wanted now (a late image for another one is dropped)
+    in-out property <string> wall;
+}
+
+/// A row of 16:9 cards, as high as the poster rows around it.
+component WideRow inherits Rectangle {
+    in property <length> u;
+    in property <PRow> data;
+    in property <int> at;
+    in property <bool> active;
+    in property <bool> logos;
+    in property <length> left;
+    in property <length> card-h;
+    property <length> card-w: root.card-h * 16 / 9;
+    property <length> pitch: root.card-w + 24 * root.u;
+    property <int> lead: max(0, floor(((L.w - 120) * root.u - root.left) / root.pitch) - 1);
+    property <int> first: max(0, root.at - root.lead);
+    Text { x: root.left; y: 0; text: root.data.title; color: root.active ? white : K.t2; font-size: 26 * root.u; font-weight: 600; }
+    for c[i] in root.data.items: Rectangle {
+        property <int> d: i - root.first;
+        property <bool> f: root.active && i == root.at;
+        x: root.left + d * root.pitch; y: 50 * root.u; width: root.card-w; height: root.card-h;
+        visible: d >= 0 && self.x < L.w * root.u;
+        animate x { duration: K.move; easing: K.ease; }
+        Rectangle {
+            border-radius: 12 * root.u; background: K.s2; clip: true;
+            if !root.logos: Image { width: 100%; height: 100%; image-fit: cover; source: c.poster; }
+            if root.logos: Image { width: 72%; height: 64%; image-fit: contain; source: c.poster; }
+            if root.logos && c.poster.width == 0: Text { x: 12 * root.u; width: parent.width - 24 * root.u; height: 100%; text: c.title; color: K.t1; font-size: 22 * root.u; font-weight: 600; wrap: word-wrap; horizontal-alignment: center; vertical-alignment: center; }
+            if c.badge != "": Rectangle {
+                x: parent.width - self.width - 8 * root.u; y: parent.height - 36 * root.u; width: b.preferred-width + 16 * root.u; height: 28 * root.u; border-radius: 7 * root.u;
+                background: c.badge == "LIVE" ? K.red : #000000c8;
+                b := Text { text: c.badge; color: white; font-size: 16 * root.u; font-weight: 700; }
+            }
+        }
+        Ring { u: root.u; on: f ? 1 : 0; radius: 12 * root.u; }
+        Text { y: parent.height + 10 * root.u; width: parent.width; height: 26 * root.u; text: c.title; color: f ? white : K.t1; font-size: 20 * root.u; font-weight: 500; overflow: elide; }
+        Text { y: parent.height + 36 * root.u; width: parent.width; height: 24 * root.u; text: c.sub; color: K.t2; font-size: 18 * root.u; overflow: elide; }
+    }
+}
+
+export component SearchView inherits Rectangle {
+    in property <length> u;
+    in property <string> clock;
+    opacity: SearchPg.open ? 1 : 0;
+    visible: self.opacity > 0.005;
+    animate opacity { duration: K.move; easing: K.ease; }
+    background: K.window;
+
+    // ---- the wall: fades up from the window colour when a new backdrop lands
+    property <bool> won: true;
+    property <float> wa: won ? 1 : 0;
+    animate wa { duration: won ? 300ms : 0ms; easing: K.ease; }
+    property <float> sink;
+    property <image> bd: SearchPg.backdrop;
+    changed bd => { won = false; sink = wa; won = true; }
+    // tall: the art fills the page behind the keys, held down so the keys and the results read over it
+    property <bool> tall: L.tall;
+    Image { width: 100%; height: 100%; source: root.bd; image-fit: cover; opacity: root.wa; }
+    if root.tall: Rectangle { background: #000000b8; }
+    // where things go: 16:9 = the keys on the left, the field, spotlight and results right of them; tall = the field on
+    // top, the keys under it across the width (bigger), then the spotlight and the results
+    property <float> rx: root.tall ? 120 : 660;                 // the right-hand column's left
+    property <float> rw: L.w - 120 - root.rx;
+    property <float> kp: root.tall ? (L.w - 240 + 14) / 6 : 82; // key pitch across
+    property <float> kh: root.tall ? 76 : 70;
+    property <float> ky: root.tall ? 320 : 220;
+
+    PageHead { u: root.u; title: "Search"; keys: VoicePg.available ? [{ key: "Mic", does: "say a title" }, { key: root.tall ? "Down" : "Right", does: "results" }, { key: "Back", does: "leave" }] : [{ key: root.tall ? "Down" : "Right", does: "results" }, { key: "Back", does: "leave" }]; clock: root.clock; }
+
+    // ---- keyboard: glass keys, the focused one lit purple like the home pills
+    for k[i] in SearchPg.keys: Rectangle {
+        // 6 x 6 letters and digits, then Space / Delete / Clear two cells wide
+        property <bool> wide: i >= 36;
+        property <bool> speak: i == 39;   // Speak: the whole width, under Space / Delete / Clear
+        property <int> r: speak ? 7 : wide ? 6 : floor(i / 6);
+        property <int> c: speak ? 0 : wide ? (i - 36) * 2 : mod(i, 6);
+        property <bool> f: SearchPg.in-keys && i == SearchPg.key;
+        property <float> lift: f ? 1.08 : 1;
+        animate lift { duration: K.move; easing: K.ease; }
+        x: (120 + c * root.kp) * root.u; y: (root.ky + r * (root.kh + 12)) * root.u;
+        width: ((speak ? 6 : wide ? 2 : 1) * root.kp - 12) * root.u; height: root.kh * root.u;
+        Rectangle {
+            transform-scale: lift;
+            border-radius: 14 * root.u;
+            background: f ? K.purple : #0D0D0Dd9;
+            border-width: f ? 0 : 1 * root.u; border-color: #ffffff1f;
+            animate background { duration: 120ms; }
+            // the key cap's lower lip
+            Rectangle { x: 2 * root.u; y: parent.height - 4 * root.u; width: parent.width - 4 * root.u; height: 3 * root.u; border-radius: 1.5 * root.u; background: f ? #05050559 : #00000073; }
+            if f: Lit { u: root.u; radius: 14 * root.u; }
+            Text { text: k; color: f ? #050505 : K.t1; font-size: (wide ? 21 : 30) * root.u; font-weight: 600; }
+        }
+    }
+
+    // ---- query field with a caret
+    Rectangle {
+        x: root.rx * root.u; y: (root.tall ? 196 : 210) * root.u; width: root.rw * root.u; height: 84 * root.u; border-radius: 18 * root.u;
+        background: K.pop; border-width: (SearchPg.in-keys ? 2 : 1) * root.u; border-color: SearchPg.in-keys ? K.purple.with-alpha(0.8) : K.pop-edge;
+        Path {
+            x: 28 * root.u; y: 24 * root.u; width: 36 * root.u; height: 36 * root.u; viewbox-width: 24; viewbox-height: 24;
+            commands: "M10.5 4 A6.5 6.5 0 1 1 10.49 4 Z M15.2 15.2 L20 20"; stroke: SearchPg.in-keys ? K.purple.mix(white, 0.6) : K.t3; stroke-width: 2.6 * root.u; fill: transparent;
+        }
+        q := Text {
+            x: 84 * root.u; width: min(self.preferred-width, parent.width - 130 * root.u);
+            text: SearchPg.query == "" ? (VoicePg.available ? "Say or type a title" : "Type a title or a name") : SearchPg.query;
+            color: SearchPg.query == "" ? K.t3 : white; font-size: 36 * root.u; font-weight: 600; overflow: elide;
+        }
+        if SearchPg.in-keys: Rectangle {
+            x: SearchPg.query == "" ? 82 * root.u : q.x + q.width + 4 * root.u; y: 22 * root.u;
+            width: 3 * root.u; height: 40 * root.u; border-radius: 1.5 * root.u; background: K.purple;
+        }
+    }
+
+    // ---- recent searches (empty query only)
+    property <float> cy: root.tall ? root.ky + (SearchPg.keys.length > 39 ? 8 : 7) * (root.kh + 12) + 20 : 316;
+    if SearchPg.chips-title != "": Text { x: (root.rx + 2) * root.u; y: root.cy * root.u; text: SearchPg.chips-title; color: K.t2; font-size: 22 * root.u; font-weight: 600; }
+    HorizontalLayout {
+        x: root.rx * root.u; y: (root.cy + 30) * root.u; height: 56 * root.u; width: root.rw * root.u; spacing: 12 * root.u; alignment: start;
+        for c[i] in SearchPg.chips: Chip { u: root.u; text: c; focused: !SearchPg.in-keys && SearchPg.row == -1 && i == SearchPg.chip; }
+    }
+
+    // ---- spotlight: the focused result, else the top hit
+    property <length> sy: (SearchPg.chips.length > 0 ? root.cy + 114 : root.cy + 14) * root.u;
+    // the results' first row: under the spotlight
+    property <float> ry: root.tall ? root.cy + (SearchPg.chips.length > 0 ? 360 : 270) : 700;
+    property <float> rcard: !root.tall ? 116 : SearchPg.chips.length > 0 ? 150 : 200;
+    animate sy { duration: K.move; easing: K.ease; }
+    if SearchPg.spot-title != "": VerticalLayout {
+        x: root.rx * root.u; y: root.sy; width: root.rw * root.u; height: (root.ry - 10) * root.u - root.sy;
+        alignment: start; spacing: 10 * root.u;
+        Text { text: SearchPg.spot-eyebrow; color: SearchPg.accent.mix(#E4E4E4, 0.3); font-size: 20 * root.u; font-weight: 600; letter-spacing: 2.2 * root.u; overflow: elide; }
+        Text {
+            text: SearchPg.spot-title; color: white; font-size: (SearchPg.spot-title.character-count > 30 ? 46 : 60) * root.u; font-weight: 700;
+            letter-spacing: -1.2 * root.u; overflow: elide;
+        }
+        if SearchPg.spot-meta != "": Text { text: SearchPg.spot-meta; color: K.t1; font-size: 25 * root.u; font-weight: 500; overflow: elide; }
+        if SearchPg.spot-summary != "": Text {
+            // two lines, then an ellipsis
+            text: SearchPg.spot-summary; color: K.t2; font-size: 21 * root.u; wrap: word-wrap; overflow: elide; height: 56 * root.u;
+        }
+    }
+    if SearchPg.status != "": Text {
+        x: (root.rx + 2) * root.u; y: root.sy; width: root.rw * root.u; text: SearchPg.status; color: K.t2; font-size: 26 * root.u; wrap: word-wrap;
+    }
+
+    // ---- results: the Titles row
+    for r[i] in SearchPg.rows: Rectangle {
+        property <int> d: i - max(0, SearchPg.row);
+        property <bool> wide: SearchPg.kinds[i] > 0;
+        x: 0; y: (root.ry + d * (root.tall ? root.rcard * 1.5 + 114 : 320)) * root.u; width: root.width; height: 278 * root.u;
+        visible: d >= 0 && d <= 1 && r.items.length > 0;
+        animate y { duration: K.move; easing: K.ease; }
+        if !self.wide: PosterRow {
+            x: 0; y: 0; width: root.width;
+            u: root.u; peek: false; left: root.rx * root.u; card-w: root.rcard * root.u;
+            data: r; at: i == SearchPg.row ? SearchPg.col : 0; active: !SearchPg.in-keys && i == SearchPg.row;
+        }
+        if self.wide: WideRow {
+            x: 0; y: 0; width: root.width; height: 100%;
+            u: root.u; left: root.rx * root.u; card-h: root.rcard * 1.5 * root.u; logos: SearchPg.kinds[i] == 2;
+            data: r; at: i == SearchPg.row ? SearchPg.col : 0; active: !SearchPg.in-keys && i == SearchPg.row;
+        }
+    }
+}

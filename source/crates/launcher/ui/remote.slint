@@ -1,0 +1,39 @@
+// Settings > Remote: press a button, see what arrived, Left / Right choose its job, OK saves. Driven by
+// src/pages/remote.rs through RemotePg; the look of the Settings cards.
+import { K, L, PageHead, KeyHint, Lit } from "kit.slint";
+
+export global RemotePg {
+    in property <bool> open;
+    in property <string> button;
+    in property <string> code;
+    in property <string> job;
+    in property <bool> changed;
+    in property <string> note;
+}
+
+export component RemoteView inherits Rectangle {
+    in property <length> u;
+    in property <string> clock;
+    opacity: RemotePg.open ? 1 : 0;
+    visible: self.opacity > 0.005;
+    animate opacity { duration: K.move; easing: K.ease; }
+    background: K.bg;
+
+    PageHead { u: root.u; title: "Remote"; keys: [{ key: "Left / Right", does: "choose its job" }, { key: "OK", does: "save" }, { key: "Back", does: "leave" }]; clock: root.clock; }
+
+    property <float> cw: min(1100, L.w - 240);
+    Rectangle {
+        x: (L.w - root.cw) / 2 * root.u; y: 250 * root.u; width: root.cw * root.u; height: 560 * root.u;
+        border-radius: 26 * root.u; background: K.glass; border-width: 1 * root.u; border-color: K.rim;
+        Text { x: 0; width: parent.width; y: 80 * root.u; horizontal-alignment: center; text: RemotePg.button; color: white; font-size: 56 * root.u; font-weight: 700; }
+        Text { x: 0; width: parent.width; y: 170 * root.u; horizontal-alignment: center; text: RemotePg.code; color: K.t3; font-size: 22 * root.u; }
+        if RemotePg.job != "": Rectangle {
+            x: (parent.width - self.width) / 2; y: 250 * root.u; width: 620 * root.u; height: 110 * root.u;
+            border-radius: 26 * root.u; background: K.pick; border-width: 3 * root.u; border-color: K.purple;
+            Lit { u: root.u; radius: 26 * root.u; }
+            Text { x: 0; width: parent.width; height: parent.height; horizontal-alignment: center; vertical-alignment: center; text: "\u{2039}   " + RemotePg.job + "   \u{203a}"; color: white; font-size: 34 * root.u; font-weight: 600; }
+        }
+        if RemotePg.changed: KeyHint { u: root.u; x: (parent.width - self.width) / 2; y: 400 * root.u; width: 200 * root.u; height: 32 * root.u; key: "OK"; does: "save"; }
+        Text { x: 40 * root.u; width: parent.width - 80 * root.u; y: 480 * root.u; horizontal-alignment: center; text: RemotePg.note; color: K.t2; font-size: 22 * root.u; wrap: word-wrap; }
+    }
+}

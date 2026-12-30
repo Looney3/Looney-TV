@@ -1,0 +1,366 @@
+// Sports: the scoreboard. Right: every game as one line (status, both teams with their scores, where it plays) under
+// plain headings: Live now, Sports channels, My teams, Later today, Tomorrow, Final. Left: the focused game as a
+// spotlight (big scores on the teams' colours, the last play, what OK does). Leagues on top; Left/Right turn them.
+// Scores come from ESPN's public scoreboards on a worker thread (src/pages/sports.rs); a score that moved lights up.
+//
+// Cost on the box: the list keeps 16 recycled lines (pages::slots); scrolling is two animated numbers (list, focus).
+// Transforms and opacity only, no clip but the league strip, no blur, nothing running while idle.
+import { K, L, Chip, LiveTag, Ring, Hints, Lit } from "kit.slint";
+
+export struct STeam { name: string, abbr: string, logo: image, score: string, win: bool, mine: bool, tint: color, record: string }
+/// One recycled line. `idx`: its place in the list (-1 = unused), `y`: where it starts (canvas units from the top of
+/// the list). `kind`: 0 two teams, 1 a field (race, tournament, fight card: `title`, the leader in `sub`), 2 a live
+/// sports channel (`a.logo`, `title` = on now, `sub`), 3 a heading (`title`, the count in `sub`).
+export struct SRow { idx: int, y: float, kind: int, league: string, status: string, live: bool, done: bool, a: STeam, b: STeam, title: string, sub: string, action: string, can: bool, bump: bool, progress: float }
+
+export global SportsPg {
+    in property <bool> open;
+    in property <[string]> leagues;
+    in property <int> league;
+    in property <[SRow]> rows;
+    /// how far the list is scrolled and where the focused line starts (canvas units), and a far jump (no animation)
+    in property <float> scroll;
+    in property <float> focus-y;
+    in property <bool> snap;
+    /// how much of the list the screen shows, in list units (pages/sports.rs scrolls inside it): 880 on 16:9; tall, what
+    /// is left under the spotlight (SportsView's geometry), its rows drawn (W - 192) / 944 as big
+    out property <float> win: L.near ? (L.h / L.nk - 700) / 1.35 : L.tall ? (L.h - 250 - 800 * (L.w - 192) / 720 - 40) / ((L.w - 192) / 944) : 880 + L.dy;
+    // 0 scores, 1 getting them, 2 nothing to show (`note`, `note-sub`)
+    in property <int> state;
+    in property <string> note;
+    in property <string> note-sub;
+    in property <string> updated;
+    // ---- the spotlight: the focused line. `p-key` names it while its logos load.
+    in property <string> p-key;
+    in property <int> p-kind;
+    in property <string> p-league;
+    in property <image> p-league-logo;
+    in property <bool> p-live;
+    in property <bool> p-done;
+    in property <bool> p-bump;
+    in property <STeam> p-a;
+    in property <STeam> p-b;
+    in property <string> p-big;
+    in property <string> p-small;
+    in property <string> p-note;
+    in property <string> p-net;
+    in property <string> p-title;
+    in property <string> p-lines;
+    in property <string> p-action;
+    in property <bool> p-can;
+    in property <float> p-progress;
+    callback mail();
+}
+
+/// One side of a game line: logo, name, score.
+component Side inherits Rectangle {
+    in property <length> u;
+    in property <STeam> t;
+    in property <bool> score;
+    in property <bool> dim;
+    in property <float> hot;
+    in property <float> w: 282;
+    width: w * root.u; height: 88 * root.u;
+    if root.t.logo.width == 0: Text {
+        x: 0; width: 48 * root.u; height: 100%; horizontal-alignment: center; vertical-alignment: center;
+        text: root.t.abbr; color: K.t2; font-size: 15 * root.u; font-weight: 700;
+    }
+    Image { x: 0; y: 20 * root.u; width: 48 * root.u; height: 48 * root.u; source: root.t.logo; image-fit: contain; }
+    Text {
+        x: 60 * root.u; width: (root.score ? w - 132 : w - 60) * root.u; height: 100%; vertical-alignment: center;
+        text: root.t.name; color: root.t.mine ? K.purple : root.dim ? K.t2 : white; font-size: 23 * root.u; font-weight: root.t.win || root.t.mine ? 700 : 600; overflow: elide;
+    }
+    if root.score: Text {
+        x: (w - 76) * root.u; width: 76 * root.u; height: 100%; horizontal-alignment: right; vertical-alignment: center;
+        text: root.t.score; color: #FFFFFF.mix(root.dim ? K.t2 : white, root.hot); font-size: 32 * root.u; font-weight: 700;
+    }
+}
+
+// list geometry in canvas units: lines start at y 150 from x 880, 944 wide; a game line is 88 tall, a heading 64
+component Line inherits Rectangle {
+    in property <length> u;
+    in property <SRow> r;
+    in property <float> scroll;
+    in property <float> fy;
+    in property <length> lx;
+    in property <length> ly;
+    in property <length> bottom;
+    in property <length> top;
+    /// a line's width in units (944 beside the spotlight, more when the list has the whole width)
+    in property <float> w: 944;
+    // 1 on the focused line, 0 a line away
+    property <float> near: max(0, 1 - abs(r.y - fy) / 100);
+    // a score that just moved: lit at once, fading out
+    property <float> hot: r.bump ? 1 : 0;
+    animate hot { duration: r.bump ? 120ms : 900ms; easing: K.ease; }
+    x: lx; width: w * u; height: (r.kind == 3 ? 64 : 88) * u;
+    y: ly + (r.y - scroll) * u;
+    visible: r.idx >= 0 && self.y > top && self.y < bottom;
+
+    if r.kind == 3: Rectangle {
+        hl := Text { x: 0; y: 16 * u; height: 40 * u; vertical-alignment: center; text: r.title; color: K.t1; font-size: 27 * u; font-weight: 600; }
+        Text { x: hl.preferred-width + 14 * u; y: 16 * u; height: 40 * u; vertical-alignment: center; text: r.sub; color: K.t3; font-size: 23 * u; }
+    }
+    if r.kind != 3: Rectangle {
+        border-radius: 18 * u;
+        background: #12121200.mix(#121212, root.near);
+        border-width: 1 * u; border-color: r.live ? #FF3B4E55 : #ffffff14;
+        // the score moved
+        Rectangle { border-radius: 18 * u; background: K.purple; opacity: 0.22 * root.hot; visible: root.hot > 0.01; }
+
+        // league over status
+        Text { x: 24 * u; y: 14 * u; width: 140 * u; height: 22 * u; vertical-alignment: center; text: r.league; color: K.t3; font-size: 14 * u; font-weight: 700; letter-spacing: 1.3 * u; overflow: elide; }
+        if r.live: Rectangle { x: 24 * u; y: (r.league == "" ? 39 : 46) * u; width: 10 * u; height: 10 * u; border-radius: 5 * u; background: K.red; }
+        Text {
+            x: (r.live ? 42 : 24) * u; y: (r.league == "" ? 31 : 38) * u; width: (r.live ? 122 : 140) * u; height: 26 * u; vertical-alignment: center;
+            text: r.status; color: r.live ? white : r.done ? K.t2 : K.t1; font-size: 19 * u; font-weight: r.live ? 700 : 600; overflow: elide;
+        }
+
+        if r.kind == 0: Side { x: 176 * u; w: (root.w - 380) / 2 - (L.near ? 34 : 0); u: root.u; t: r.a; score: r.live || r.done; dim: r.done && !r.a.win; hot: root.hot; }
+        if r.kind == 0: Side { x: (176 + (root.w - 360) / 2) * u; w: (root.w - 380) / 2; u: root.u; t: r.b; score: r.live || r.done; dim: r.done && !r.b.win; hot: root.hot; }
+
+        if r.kind == 1: Text {
+            x: 176 * u; y: 12 * u; width: (w - 370) * u; height: 34 * u; vertical-alignment: center;
+            text: r.title; color: white; font-size: 23 * u; font-weight: 600; overflow: elide;
+        }
+        if r.kind == 1: Text {
+            x: 176 * u; y: 46 * u; width: (w - 370) * u; height: 28 * u; vertical-alignment: center;
+            text: r.sub; color: K.t2; font-size: 18 * u; overflow: elide;
+        }
+
+        if r.kind == 2: Rectangle {
+            x: 176 * u; y: 14 * u; width: 108 * u; height: 60 * u; border-radius: 12 * u; background: #ffffff14;
+            if r.a.logo.width == 0: Text {
+                x: 6 * u; width: parent.width - 12 * u; height: 100%; horizontal-alignment: center; vertical-alignment: center;
+                text: r.a.name; color: K.t2; font-size: 13 * u; font-weight: 600; wrap: word-wrap; overflow: elide;
+            }
+            Image { x: 8 * u; y: 6 * u; width: 92 * u; height: 48 * u; source: r.a.logo; image-fit: contain; }
+        }
+        if r.kind == 2: Text {
+            x: 302 * u; y: 12 * u; width: (w - 496) * u; height: 34 * u; vertical-alignment: center;
+            text: r.title; color: white; font-size: 23 * u; font-weight: 600; overflow: elide;
+        }
+        if r.kind == 2: Text {
+            x: 302 * u; y: 46 * u; width: (w - 496) * u; height: 28 * u; vertical-alignment: center;
+            text: r.sub; color: r.a.mine ? K.purple : K.t2; font-size: 18 * u; overflow: elide;
+        }
+        if r.kind == 2 && r.progress > 0: Rectangle {
+            x: 20 * u; y: parent.height - 4 * u; height: 4 * u; width: (parent.width - 40 * u) * r.progress; border-radius: 2 * u;
+            background: K.purple.mix(#EDEDED66, root.near);
+        }
+
+        // what OK does
+        Text {
+            x: (w - 182) * u; width: 160 * u; height: 100%; horizontal-alignment: right; vertical-alignment: center;
+            text: r.action; color: r.can ? K.purple : K.t3; font-size: 18 * u; font-weight: r.can ? 700 : 500; overflow: elide;
+        }
+    }
+}
+
+/// A team in the spotlight: logo, name, record, and the score large.
+component BigSide inherits Rectangle {
+    in property <length> u;
+    in property <STeam> t;
+    in property <bool> score;
+    in property <bool> dim;
+    in property <float> hot;
+    width: 640 * root.u; height: 150 * root.u;
+    if root.t.logo.width == 0: Text {
+        x: 0; width: 132 * root.u; height: 100%; horizontal-alignment: center; vertical-alignment: center;
+        text: root.t.abbr; color: K.t1; font-size: 40 * root.u; font-weight: 700;
+    }
+    Image { x: 0; y: 9 * root.u; width: 132 * root.u; height: 132 * root.u; source: root.t.logo; image-fit: contain; }
+    Text {
+        x: 160 * root.u; y: 30 * root.u; width: (root.score ? 290 : 480) * root.u; height: 52 * root.u; vertical-alignment: center;
+        text: root.t.name; color: root.dim ? K.t2 : white; font-size: 40 * root.u; font-weight: 700; letter-spacing: -0.5 * root.u; overflow: elide;
+    }
+    Text {
+        x: 160 * root.u; y: 86 * root.u; width: 300 * root.u; height: 30 * root.u; vertical-alignment: center;
+        text: root.t.record + (root.t.mine ? (root.t.record == "" ? "" : "  ·  ") + "Following" : ""); color: root.t.mine ? K.purple : K.t2; font-size: 22 * root.u; font-weight: 500;
+    }
+    if root.score: Text {
+        x: 440 * root.u; width: 200 * root.u; height: 100%; horizontal-alignment: right; vertical-alignment: center;
+        text: root.t.score; color: #FFFFFF.mix(root.dim ? K.t2 : white, root.hot); font-size: 100 * root.u; font-weight: 700; letter-spacing: -2 * root.u;
+    }
+}
+
+export component SportsView inherits Rectangle {
+    in property <length> page-u;
+    property <length> u: root.page-u * L.nk;
+    // the canvas in those units
+    property <float> vw: L.w / L.nk;
+    property <float> vh: L.h / L.nk;
+    in property <string> clock;
+    in property <string> date;
+    opacity: SportsPg.open ? 1 : 0;
+    visible: self.opacity > 0.005;
+    animate opacity { duration: K.move; easing: K.ease; }
+    background: K.bg;
+
+    property <bool> list: SportsPg.state == 0;
+    // Geometry, as in the Live guide: 16:9 spotlight left and list right (centred on a wider screen); tall, the leagues on
+    // a line of their own, the spotlight on top (drawn 1.23x, a little shorter) and the list under it.
+    property <bool> tall: L.tall && !L.near;
+    // Near square (half of an ultrawide on its side): the spotlight lies across the top, the list has the whole width (1.35x)
+    property <bool> under: root.tall || L.near;
+    property <float> lw: L.near ? (root.vw - 192) / 1.35 : 944;
+    property <float> ox: root.under ? 0 : (root.vw - 1920) / 2;
+    property <float> sk: root.tall ? (root.vw - 192) / 720 : 1;
+    property <length> su: root.tall ? root.u * (root.vw - 192) / 944 : L.near ? root.u * 1.35 : root.u;
+    property <length> lx: (root.under ? 96 : 880 + root.ox) * root.u;
+    property <length> ly: (root.tall ? 250 + 800 * root.sk : L.near ? 650 : 150) * root.u;
+    // the spotlight's second half (clock, last play, what OK does): under the teams, or beside them (near square)
+    property <float> rx: L.near ? (root.vw - 192) / 2 + 40 : 0;
+    property <float> ry: L.near ? -380 : 0;
+    property <float> scroll: SportsPg.scroll;
+    property <float> fy: SportsPg.focus-y;
+    animate scroll { duration: SportsPg.snap ? 0ms : 240ms; easing: K.ease; }
+    animate fy { duration: SportsPg.snap ? 0ms : 200ms; easing: K.ease; }
+    property <bool> scored: SportsPg.p-live || SportsPg.p-done;
+    property <float> hot: SportsPg.p-bump ? 1 : 0;
+    animate hot { duration: SportsPg.p-bump ? 120ms : 900ms; easing: K.ease; }
+
+    // ---- the focus plate: glides from line to line under the words
+    Rectangle {
+        x: root.lx; y: root.ly + (root.fy - root.scroll) * root.su; width: root.lw * root.su; height: 88 * root.su;
+        border-radius: 14 * root.su; background: #222222; visible: root.list;
+        Lit { u: root.su; radius: 14 * root.su; }
+    }
+    // ---- the list
+    if root.list: Rectangle {
+        for r in SportsPg.rows: Line { w: root.lw; u: root.su; r: r; scroll: root.scroll; fy: root.fy; lx: root.lx; ly: root.ly; top: root.under ? root.ly - 2 * root.u : root.ly - 130 * root.su; bottom: root.height + 4 * root.u; }
+    }
+    Rectangle {
+        x: root.lx; y: root.ly + (root.fy - root.scroll) * root.su; width: root.lw * root.su; height: 88 * root.su;
+        visible: root.list;
+        Ring { u: root.su; on: 1; radius: 14 * root.su; }
+    }
+    // where the scores come from, on the first heading's line
+    Text {
+        x: root.lx + root.lw * root.su - self.width; y: root.ly + (16 - root.scroll) * root.su; height: 40 * root.su; vertical-alignment: center;
+        text: SportsPg.updated; color: K.t3; font-size: 18 * root.su; visible: root.list && self.y > root.ly - 20 * root.u;
+    }
+    // the list runs off the bottom edge into the page colour
+    Rectangle { x: root.lx - 20 * root.u; y: root.height - 70 * root.u; width: (root.lw + 116) * root.su; height: 70 * root.u; background: @linear-gradient(180deg, #00000000 0%, #000000 100%); }
+    // tall: the list slides up under the spotlight's floor
+    if root.under: Rectangle { y: 0; height: root.ly - 4 * root.u; background: K.bg; }
+
+    // ---- the spotlight
+    Rectangle {
+        x: (96 + root.ox) * root.u; y: (root.tall ? 210 : 150) * root.u; width: (L.near ? root.vw - 192 : 720) * root.u; height: (root.tall ? 800 : L.near ? 470 : 840) * root.u; border-radius: 20 * root.u;
+        transform-origin: { x: 0, y: 0 };
+        transform-scale: root.sk;
+        background: !root.list || SportsPg.p-kind != 0 ? #0D0D0D
+            : @linear-gradient(180deg, SportsPg.p-a.tint.mix(#0A0A0A, 0.5) 0%, #101010 44%, #101010 58%, SportsPg.p-b.tint.mix(#0A0A0A, 0.5) 100%);
+        Rectangle { border-radius: 20 * root.u; border-width: 1 * root.u; border-color: #ffffff1f; }
+        // the key hints are the panel's footer, like the popovers'
+        Hints {
+            x: (40 + root.rx) * root.u; y: (760 + root.ry) * root.u; height: 32 * root.u; u: root.u; spacing: 24 * root.u;
+            keys: [{ key: "OK", does: "play" }, { key: "Hold OK", does: "follow a team" }, { key: "◀ ▶", does: "leagues" }];
+        }
+
+        if root.list: Rectangle {
+            Image { x: 40 * root.u; y: 30 * root.u; width: 40 * root.u; height: 40 * root.u; source: SportsPg.p-league-logo; image-fit: contain; }
+            pl := Text {
+                x: (SportsPg.p-league-logo.width > 0 ? 92 : 40) * root.u; y: 30 * root.u; height: 40 * root.u; width: min(self.preferred-width, 330 * root.u); vertical-alignment: center;
+                text: SportsPg.p-league; color: K.t1; font-size: 21 * root.u; font-weight: 700; letter-spacing: 1.6 * root.u; overflow: elide;
+            }
+            if SportsPg.p-live: LiveTag { x: pl.x + pl.width + 18 * root.u; y: 34 * root.u; u: root.u; }
+            Text {
+                x: (400 + root.rx) * root.u; width: 280 * root.u; y: 30 * root.u; height: 40 * root.u; horizontal-alignment: right; vertical-alignment: center;
+                text: SportsPg.p-net; color: K.t2; font-size: 20 * root.u; font-weight: 500; overflow: elide;
+            }
+
+            // two teams: away over home, the scores large
+            if SportsPg.p-kind == 0: BigSide { x: 40 * root.u; y: 110 * root.u; u: root.u; t: SportsPg.p-a; score: root.scored; dim: SportsPg.p-done && !SportsPg.p-a.win; hot: root.hot; }
+            if SportsPg.p-kind == 0: BigSide { x: 40 * root.u; y: 290 * root.u; u: root.u; t: SportsPg.p-b; score: root.scored; dim: SportsPg.p-done && !SportsPg.p-b.win; hot: root.hot; }
+
+            // a field: the event, then its leaders
+            if SportsPg.p-kind == 1: Text {
+                x: 40 * root.u; y: 110 * root.u; width: 640 * root.u; height: 110 * root.u; vertical-alignment: center;
+                text: SportsPg.p-title; color: white; font-size: 40 * root.u; font-weight: 700; letter-spacing: -0.5 * root.u; wrap: word-wrap; overflow: elide;
+            }
+            if SportsPg.p-kind == 1: Text {
+                x: 40 * root.u; y: 240 * root.u; width: 640 * root.u; height: 200 * root.u; vertical-alignment: top;
+                text: SportsPg.p-lines; color: K.t1; font-size: 24 * root.u; font-weight: 500; overflow: elide;
+            }
+
+            // a sports channel: its mark, what is on, what is next
+            if SportsPg.p-kind == 2: Rectangle {
+                x: 40 * root.u; y: 104 * root.u; width: 640 * root.u; height: 200 * root.u; border-radius: 20 * root.u; background: #ffffff10;
+                if SportsPg.p-a.logo.width == 0: Text {
+                    width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center;
+                    text: SportsPg.p-a.name; color: K.t1; font-size: 34 * root.u; font-weight: 700; wrap: word-wrap;
+                }
+                Image { x: 240 * root.u; y: 20 * root.u; width: 160 * root.u; height: 160 * root.u; source: SportsPg.p-a.logo; image-fit: contain; }
+            }
+            if SportsPg.p-kind == 2: Text {
+                x: 40 * root.u; y: 330 * root.u; width: 640 * root.u; height: 110 * root.u; vertical-alignment: center;
+                text: SportsPg.p-title; color: white; font-size: 40 * root.u; font-weight: 700; letter-spacing: -0.5 * root.u; wrap: word-wrap; overflow: elide;
+            }
+
+            // the clock, the period, the last play
+            Text {
+                x: (40 + root.rx) * root.u; y: (474 + root.ry) * root.u; height: 56 * root.u; vertical-alignment: center;
+                text: SportsPg.p-big + (SportsPg.p-small == "" ? "" : "  ·  " + SportsPg.p-small); color: SportsPg.p-kind == 2 ? K.t2 : SportsPg.p-live ? white : K.t1; font-size: (SportsPg.p-kind == 2 ? 26 : 40) * root.u; font-weight: SportsPg.p-kind == 2 ? 500 : 700;
+            }
+            if SportsPg.p-progress > 0: Rectangle {
+                x: (40 + root.rx) * root.u; y: (544 + root.ry) * root.u; width: 640 * root.u; height: 6 * root.u; border-radius: 3 * root.u; background: #ffffff1f;
+                Rectangle { x: 0; width: max(parent.height, parent.width * SportsPg.p-progress); border-radius: 3 * root.u; background: K.purple; }
+            }
+            Text {
+                x: (40 + root.rx) * root.u; y: ((SportsPg.p-kind == 2 ? 566 : 540) + root.ry) * root.u; width: 640 * root.u; height: 100 * root.u; vertical-alignment: top;
+                text: SportsPg.p-kind == 2 ? SportsPg.p-lines : SportsPg.p-note; color: K.t2; font-size: 22 * root.u; wrap: word-wrap; overflow: elide;
+            }
+
+            // what OK does
+            Rectangle {
+                x: (40 + root.rx) * root.u; y: (676 + root.ry) * root.u; height: 64 * root.u; width: min(640 * root.u, wt.preferred-width + 68 * root.u); border-radius: 32 * root.u;
+                background: SportsPg.p-can ? K.purple : #ffffff1a;
+                animate background { duration: 180ms; easing: K.ease; }
+                wt := Text { x: 34 * root.u; width: parent.width - 68 * root.u; height: 100%; vertical-alignment: center; text: SportsPg.p-action; color: SportsPg.p-can ? #050505 : K.t2; font-size: 24 * root.u; font-weight: 600; overflow: elide; }
+            }
+        }
+
+        // getting the scores: the shape of what is coming, still
+        if SportsPg.state == 1: Rectangle {
+            Rectangle { x: 40 * root.u; y: 119 * root.u; width: 132 * root.u; height: 132 * root.u; border-radius: 66 * root.u; background: #ffffff0f; }
+            Rectangle { x: 40 * root.u; y: 299 * root.u; width: 132 * root.u; height: 132 * root.u; border-radius: 66 * root.u; background: #ffffff0f; }
+            Rectangle { x: 200 * root.u; y: 160 * root.u; width: 300 * root.u; height: 34 * root.u; border-radius: 17 * root.u; background: #ffffff0f; }
+            Rectangle { x: 200 * root.u; y: 340 * root.u; width: 300 * root.u; height: 34 * root.u; border-radius: 17 * root.u; background: #ffffff0f; }
+            Text { x: 40 * root.u; y: 474 * root.u; height: 56 * root.u; vertical-alignment: center; text: "Getting the scores"; color: K.t1; font-size: 40 * root.u; font-weight: 700; }
+            Text { x: 40 * root.u; y: 540 * root.u; height: 34 * root.u; vertical-alignment: center; text: "Live games, today, tomorrow and the results"; color: K.t2; font-size: 22 * root.u; }
+        }
+        if SportsPg.state == 2: Rectangle {
+            Text { x: 40 * root.u; y: 330 * root.u; width: 640 * root.u; height: 110 * root.u; vertical-alignment: center; text: SportsPg.note; color: white; font-size: 40 * root.u; font-weight: 700; wrap: word-wrap; }
+            Text { x: 40 * root.u; y: 450 * root.u; width: 640 * root.u; height: 110 * root.u; vertical-alignment: top; text: SportsPg.note-sub; color: K.t2; font-size: 23 * root.u; wrap: word-wrap; }
+        }
+    }
+    // getting the scores: a list of blanks beside it
+    if SportsPg.state == 1: Rectangle {
+        Rectangle { x: root.lx; y: root.ly + 18 * root.su; width: 170 * root.su; height: 28 * root.su; border-radius: 14 * root.su; background: #ffffff0f; }
+        for i in 8: Rectangle {
+            x: root.lx; y: root.ly + (64 + i * 100) * root.su; width: root.lw * root.su; height: 88 * root.su; border-radius: 14 * root.su;
+            visible: self.y + self.height < root.height; background: #ffffff0a; border-width: 1 * root.su; border-color: #ffffff12;
+        }
+    }
+    // the keys, in plain words
+
+    // ---- head (opaque: the list scrolls under it): title, leagues, clock
+    Rectangle { x: 0; y: 0; width: 100%; height: (root.tall ? 210 : 138) * root.u; background: K.bg; }
+    // a soft edge where the list slides under the head (static)
+    Rectangle { y: (root.under ? root.ly - 4 * root.u : 138 * root.u); height: 36 * root.u; visible: root.scroll > 0; background: @linear-gradient(180deg, K.bg 0%, #00000000 100%); }
+    Text { x: 96 * root.u; y: 46 * root.u; height: 70 * root.u; vertical-alignment: center; text: "Sports"; color: white; font-size: 50 * root.u; font-weight: 700; letter-spacing: -1 * root.u; }
+    Rectangle {
+        x: (root.tall ? 84 : 290) * root.u; y: (root.tall ? 118 : 40) * root.u; width: (root.tall ? root.vw - 168 : root.vw - 630) * root.u; height: 82 * root.u; clip: true;
+        HorizontalLayout {
+            x: (12 - max(0, SportsPg.league - (root.tall ? 2 : 4)) * 140) * root.u; y: 13 * root.u; height: 56 * root.u; spacing: 12 * root.u; alignment: start;
+            animate x { duration: K.move; easing: K.ease; }
+            for l[i] in SportsPg.leagues: Chip { u: root.u; text: l; current: i == SportsPg.league; }
+        }
+        // the strip runs out under the page colour at both ends
+        Rectangle { x: 0; width: 40 * root.u; background: @linear-gradient(90deg, #000000 0%, #00000000 100%); visible: SportsPg.league > 4; }
+        Rectangle { x: parent.width - 64 * root.u; width: 64 * root.u; background: @linear-gradient(90deg, #00000000 0%, #000000 100%); }
+    }
+    Text { x: (root.vw - 120) * root.u - self.width; y: 50 * root.u; text: "Loon"; color: K.t1; font-size: 30 * root.u; font-weight: 500; }
+}

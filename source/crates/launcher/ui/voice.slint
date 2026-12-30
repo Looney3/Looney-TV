@@ -1,0 +1,56 @@
+// Voice: a black panel at the foot of the screen while the remote's mic is on. Driven by src/pages/voice.rs.
+// Drawn only while open; the bars follow the mic's level, nothing moves on its own.
+import { K, L, KeyHint } from "kit.slint";
+
+export global VoicePg {
+    /// this device can listen (the PC app sets it; the box leaves it off and nothing here shows)
+    in property <bool> available;
+    in property <bool> open;
+    /// 0 listening, 1 working out the words, 2 a message
+    in property <int> state;
+    in property <string> text;
+    in property <float> level;
+}
+
+export component VoicePanel inherits Rectangle {
+    in property <length> u;
+    property <bool> on: VoicePg.open;
+    property <float> w: min(1100, L.w - 160);
+    x: (L.w - w) / 2 * u; y: (L.h - (on ? 200 : 170)) * u; width: w * u; height: 132 * u;
+    border-radius: 28 * u; background: K.pop; border-width: 1 * u; border-color: K.pop-edge;
+    opacity: on ? 1 : 0; visible: self.opacity > 0.005;
+    animate opacity, y { duration: K.move; easing: K.expo; }
+
+    // the mic, silver while it listens
+    Rectangle {
+        x: 28 * u; y: 28 * u; width: 76 * u; height: 76 * u; border-radius: 38 * u;
+        background: VoicePg.state == 0 ? K.purple : K.l3;
+        animate background { duration: 150ms; }
+        Path {
+            x: 20 * u; y: 18 * u; width: 36 * u; height: 40 * u; viewbox-width: 24; viewbox-height: 26;
+            commands: "M12 2 A3.5 3.5 0 0 1 15.5 5.5 L15.5 12 A3.5 3.5 0 0 1 8.5 12 L8.5 5.5 A3.5 3.5 0 0 1 12 2 Z M5 11.5 A7 7 0 0 0 19 11.5 M12 18.5 L12 23 M8 23 L16 23";
+            stroke: VoicePg.state == 0 ? K.ink : K.t1; stroke-width: 2.2 * u; fill: transparent;
+        }
+    }
+    Text {
+        x: 132 * u; y: 26 * u; width: parent.width - 330 * u; height: 46 * u; vertical-alignment: center;
+        text: VoicePg.text != "" ? VoicePg.text : VoicePg.state == 1 ? "One moment" : "Listening";
+        color: VoicePg.text != "" ? white : K.t2; font-size: 34 * u; font-weight: 600; overflow: elide;
+    }
+    if VoicePg.state != 2: HorizontalLayout {
+        x: 132 * u; y: 78 * u; height: 32 * u; spacing: 26 * u; alignment: start;
+        KeyHint { u: u; key: "OK"; does: "done"; }
+        KeyHint { u: u; key: "Back"; does: "cancel"; }
+    }
+    if VoicePg.state == 2: Text { x: 132 * u; y: 78 * u; text: "Press the mic button to try again"; color: K.t3; font-size: 20 * u; }
+    if VoicePg.state != 2: HorizontalLayout {
+        x: parent.width - 170 * u; y: 36 * u; width: 130 * u; height: 60 * u; spacing: 8 * u;
+        for k in [0.45, 0.75, 1.0, 0.85, 0.95, 0.6, 0.4]: Rectangle {
+            Rectangle {
+                width: 10 * u; border-radius: 5 * u; background: VoicePg.state == 0 ? K.t1 : K.t3;
+                height: (10 + 50 * min(1, VoicePg.level * k)) * u;
+                animate height { duration: 90ms; easing: ease-out; }
+            }
+        }
+    }
+}

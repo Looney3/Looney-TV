@@ -1,0 +1,150 @@
+// The constellation around the focused title (the old box's con-focus motif, mktextures.py `stars`, refined): a faint
+// trace runs once round the poster's outline, then star chains grow out of each corner in the title's accent and their
+// stars ignite one by one: a soft halo, a hot core and, on the larger ones, a four-point glint. `t` 0 -> 1 draws it;
+// `fade` 1 -> 0 dissolves it (the hand-off to the next title); `phase` (seconds, only advanced while the shimmer runs)
+// makes the stars twinkle for a moment after they land, then everything rests: no redraw while idle.
+// Only small rectangles and sprites change per frame. Coordinates are poster units (337 x 505); outside the
+// poster = negative / > size.
+
+struct Seg { x1: float, y1: float, x2: float, y2: float, t0: float, t1: float, far: bool }
+struct Star { x: float, y: float, r: float, t0: float, dim: bool, glint: float }
+
+// One link: a soft glow strip (ui/stars/beam.png, white, tinted) with a hairline core on top, laid along the link and grown
+// from its start. Plain quads, not Path strokes: three strokes a link were tessellated again every frame while the links drew
+// themselves, a fifth of the Fire TV Stick's frames came late right after a key press (2026-12-17).
+/// The white sprites (0 beam, 1 halo, 2 rim) tinted and shared (src/tint.rs): a `colorize` is a render target per item.
+export global Tint { pure callback of(int, color) -> image; }
+
+component Line {
+    in property <length> u;
+    in property <Seg> s;
+    in property <float> t;
+    in property <image> glow;
+    in property <float> ga; // the glow's strength, 0..1
+    in property <color> core;
+    in property <length> wide;
+    in property <length> thin;
+    property <float> k: max(0, min(1, (t - s.t0) / (s.t1 - s.t0)));
+    property <float> dx: s.x2 - s.x1;
+    property <float> dy: s.y2 - s.y1;
+    x: s.x1 * u; y: s.y1 * u; width: sqrt(dx * dx + dy * dy) * k * u; height: 0;
+    transform-origin: { x: 0, y: 0 };
+    transform-rotation: atan2(dy, dx);
+    visible: k > 0 && core.alpha > 0;
+    if wide > 0: Image {
+        x: -root.wide * 0.3; y: -self.height / 2; width: root.width + root.wide * 0.6; height: root.wide * 1.25; image-fit: fill;
+        source: root.glow; opacity: min(1, root.ga * 1.34);
+    }
+    Rectangle { y: -self.height / 2; width: 100%; height: root.thin; border-radius: self.height / 2; background: root.core; }
+}
+
+export component Constellation {
+    in property <length> u;
+    in property <color> accent;
+    in property <float> t;
+    in property <float> fade: 1;
+    in property <float> phase;
+    in property <float> shim; // 0..1: how much the stars twinkle
+    property <color> line: accent.mix(white, 0.5);
+    property <color> core: accent.mix(white, 0.35);
+    property <image> beam: Tint.of(0, accent);
+    property <image> halo: Tint.of(1, accent);
+    property <image> rim: Tint.of(2, core);
+
+    // the outline trace: clockwise from the top-left corner, 8 units outside the poster
+    property <[Seg]> trace: [
+        { x1: -8, y1: -8, x2: 345, y2: -8, t0: 0, t1: 0.16 },
+        { x1: 345, y1: -8, x2: 345, y2: 513, t0: 0.16, t1: 0.36 },
+        { x1: 345, y1: 513, x2: -8, y2: 513, t0: 0.36, t1: 0.5 },
+        { x1: -8, y1: 513, x2: -8, y2: -8, t0: 0.5, t1: 0.68 },
+    ];
+    // chains: every corner throws two arms; one arm per side carries on to a second, fainter link
+    property <[Seg]> segs: [
+        { x1: -13, y1: -12, x2: -23, y2: 118, t0: 0.18, t1: 0.62 },
+        { x1: -13, y1: -12, x2: 94, y2: -27, t0: 0.18, t1: 0.58 },
+        { x1: 94, y1: -27, x2: 152, y2: -15, t0: 0.56, t1: 0.88, far: true },
+        { x1: 350, y1: -10, x2: 262, y2: -22, t0: 0.24, t1: 0.63 },
+        { x1: 350, y1: -10, x2: 358, y2: 92, t0: 0.24, t1: 0.61 },
+        { x1: 351, y1: 518, x2: 361, y2: 374, t0: 0.28, t1: 0.70 },
+        { x1: 351, y1: 518, x2: 226, y2: 529, t0: 0.28, t1: 0.67 },
+        { x1: -14, y1: 515, x2: 118, y2: 531, t0: 0.22, t1: 0.63 },
+        { x1: -14, y1: 515, x2: -26, y2: 430, t0: 0.22, t1: 0.55 },
+        { x1: -26, y1: 430, x2: -12, y2: 378, t0: 0.53, t1: 0.84, far: true },
+    ];
+    // three magnitudes: the corner stars (glint), the joints, the tips; then the loose field stars
+    property <[Star]> stars: [
+        { x: -13, y: -12, r: 5.2, t0: 0.18, glint: 1 },
+        { x: -23, y: 118, r: 3.2, t0: 0.54 },
+        { x: 94, y: -27, r: 3.8, t0: 0.50, glint: 0.55 },
+        { x: 152, y: -15, r: 2.5, t0: 0.78 },
+        { x: 350, y: -10, r: 4.6, t0: 0.24, glint: 0.8 },
+        { x: 262, y: -22, r: 3, t0: 0.56 },
+        { x: 358, y: 92, r: 3.3, t0: 0.54 },
+        { x: 351, y: 518, r: 5.2, t0: 0.28, glint: 1 },
+        { x: 361, y: 374, r: 3.2, t0: 0.62 },
+        { x: 226, y: 529, r: 2.9, t0: 0.60 },
+        { x: -14, y: 515, r: 4.4, t0: 0.22, glint: 0.7 },
+        { x: 118, y: 531, r: 3, t0: 0.56 },
+        { x: -26, y: 430, r: 3.5, t0: 0.48, glint: 0.5 },
+        { x: -12, y: 378, r: 2.4, t0: 0.74 },
+        // loose stars: not joined, faint, so it reads as a sky and not a frame
+        { x: 206, y: -41, r: 1.9, t0: 0.70, dim: true },
+        { x: 379, y: 232, r: 2.1, t0: 0.66, dim: true },
+        { x: -41, y: 262, r: 1.8, t0: 0.62, dim: true },
+        { x: 300, y: 549, r: 1.8, t0: 0.72, dim: true },
+        { x: 30, y: -45, r: 1.6, t0: 0.60, dim: true },
+        { x: 388, y: 470, r: 1.4, t0: 0.76, dim: true },
+        { x: -46, y: 64, r: 1.4, t0: 0.68, dim: true },
+    ];
+
+    width: 337 * u;
+    height: 505 * u;
+
+    for s in trace: Line {
+        u: root.u; s: s; t: root.t;
+        core: root.line.with-alpha(0.2 * root.fade); thin: 1 * root.u; wide: 0;
+    }
+    for s in segs: Line {
+        u: root.u; s: s; t: root.t;
+        glow: root.beam; ga: (s.far ? 0.14 : 0.24) * root.fade; wide: 8 * root.u;
+        core: root.line.with-alpha((s.far ? 0.62 : 0.96) * root.fade); thin: (s.far ? 1.1 : 1.35) * root.u;
+    }
+
+    for s[i] in stars: Rectangle {
+        property <float> k: max(0, min(1, (root.t - s.t0) / 0.2));
+        // ignition: a brief flare as the star lights (peaks mid-way, settles to rest), then a short twinkle
+        property <float> flare: 1 + (self.k < 1 ? sin(self.k * 180deg) : 0);
+        property <float> wave: 0.5 + 0.5 * sin((root.phase * (2.1 + mod(i, 4) * 0.55) + i * 1.7) * 1rad);
+        property <float> breathe: 1 - root.shim * 0.4 * self.wave;
+        property <float> a: self.k * root.fade * (s.dim ? 0.2 + 0.8 * self.breathe : 0.72 + 0.28 * self.breathe);
+        property <length> r: s.r * root.u * (0.4 + 0.6 * self.k) * (1 + 0.3 * (self.flare - 1));
+        // the glint: half-length of each ray. It stretches as the star ignites and with each twinkle.
+        property <length> ray: s.glint * s.r * root.u * 4.6 * self.k * (0.82 + 0.5 * (self.flare - 1) + 0.28 * root.shim * (1 - self.wave));
+        property <length> hair: max(1px, s.r * root.u * 0.3);
+        visible: self.a > 0.01;
+        x: s.x * root.u; y: s.y * root.u; width: 0; height: 0;
+        // the light itself is ready-made sprites (ui/stars/*.png, white, tinted here; no `colorize: white`: femtovg makes an offscreen copy per item), never gradients: a gradient is a new shader per
+        // star per frame, and 21 twinkling stars cost the Fire TV Stick a third of its frames (42 -> 55 fps without them, 2026-12-17)
+        Image { // halo: wide and faint, then a tighter bloom
+            x: -parent.r * 6; y: -parent.r * 6; width: parent.r * 12; height: parent.r * 12; image-fit: fill;
+            source: root.halo; opacity: min(1, (s.dim ? 0.16 : 0.34) * parent.a * parent.flare);
+        }
+        if s.glint > 0: Image {
+            x: -parent.ray; y: -parent.hair / 2; width: parent.ray * 2; height: parent.hair; image-fit: fill;
+            source: @image-url("stars/ray.png"); opacity: 0.9 * parent.a;
+        }
+        if s.glint > 0: Image {
+            x: -parent.hair / 2; y: -parent.ray * 1.25; width: parent.hair; height: parent.ray * 2.5; image-fit: fill;
+            source: @image-url("stars/ray-v.png"); opacity: 0.9 * parent.a;
+        }
+        // core: a hot white centre with an accent rim
+        Image {
+            x: -parent.r; y: -parent.r; width: parent.r * 2; height: parent.r * 2; image-fit: fill;
+            source: root.rim; opacity: (s.dim ? 0.42 : 1) * parent.a;
+        }
+        Image {
+            x: -parent.r; y: -parent.r; width: parent.r * 2; height: parent.r * 2; image-fit: fill;
+            source: @image-url("stars/core.png"); opacity: (s.dim ? 0.6 : 1) * parent.a;
+        }
+    }
+}

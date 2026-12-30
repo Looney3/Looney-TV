@@ -1,0 +1,298 @@
+// Live TV: the channel deck. Right: the channels as a list (number, logo, what is on now with its progress, what is
+// next). Left: the focused channel as a spotlight (its picture, the programme, the next three). Categories on top;
+// Left/Right turn them, so the remote never has to climb up to them. Driven by src/pages/live.rs through LivePg.
+//
+// Cost on the box: the list keeps 20 recycled rows (pages::slots), so a row that stays on screen keeps its element.
+// (Slint's a.mix(b, f) is f parts of a.) Scrolling is two animated numbers (list, focus) that every position derives from: transforms only, no clip but the
+// category strip, no blur, nothing running while idle. The head is opaque and drawn over the list, so rows slide
+// under it instead of being clipped; the spotlight's picture is one opaque texture baked in Rust.
+import { K, L, Chip, LiveTag, Ring, Hints, Lit } from "kit.slint";
+
+/// One recycled list row. `idx`: its place in the channel list (-1 = unused).
+export struct LRow { idx: int, num: string, name: string, logo: image, title: string, sub: string, next-at: string, next: string, progress: float, fav: bool }
+
+export global LivePg {
+    in property <bool> open;
+    in property <[string]> chips;
+    in property <int> chip;
+    in property <[LRow]> rows;
+    /// nothing to list: the headline and what to do about it
+    in property <string> empty;
+    in property <string> empty-sub;
+    /// first row on screen, focused row (both places in the list), and a far jump (no scroll animation)
+    in property <int> top;
+    in property <int> focus;
+    in property <bool> snap;
+    in property <string> head-num;
+    in property <string> head-name;
+    /// CHANNEL NAME  ·  SERVICE (the number is drawn apart, in purple)
+    in property <string> head-eyebrow;
+    in property <string> head-title;
+    in property <string> head-when;
+    in property <float> head-progress;
+    in property <bool> head-fav;
+    in property <string> n1-at;
+    in property <string> n1;
+    in property <string> n2-at;
+    in property <string> n2;
+    in property <string> n3-at;
+    in property <string> n3;
+    in property <image> head-logo;
+    /// the channel's picture, baked for the spotlight (pages/live.rs bake_art): 720 x 405, corners already round
+    in property <image> head-art;
+    callback mail();
+    in property <string> entry;
+    in property <string> entry-name;
+}
+
+/// The favorite mark: a small purple star.
+component Star inherits Path {
+    viewbox-width: 24; viewbox-height: 24;
+    commands: "M12 2 L15.1 8.6 L22.3 9.5 L17 14.5 L18.4 21.6 L12 18.1 L5.6 21.6 L7 14.5 L1.7 9.5 L8.9 8.6 Z";
+    fill: K.purple; stroke-width: 0;
+}
+
+// list geometry in canvas units: rows start at LY, PITCH apart, 944 x 128 from x 880
+component ListRow inherits Rectangle {
+    in property <length> u;
+    in property <LRow> r;
+    in property <float> scroll;
+    in property <float> fsel;
+    /// the list's top left (the first row on screen sits here) and the screen's height
+    in property <length> lx;
+    in property <length> ly;
+    in property <length> bottom;
+    /// a row's width in units (944 beside the spotlight, more when the list has the whole width)
+    in property <float> w: 944;
+    // 1 on the focused row, 0 a row away
+    property <float> near: max(0, 1 - abs(r.idx - fsel));
+    x: lx; width: w * u; height: 128 * u;
+    y: ly + (r.idx - scroll) * 142 * u;
+    visible: r.idx >= 0 && self.y > ly - 150 * u && self.y < bottom;
+    border-radius: 20 * u;
+    background: #ffffff00.mix(#ffffff0d, root.near);
+
+    // the part already aired, along the foot
+    Rectangle {
+        x: 20 * u; y: parent.height - 4 * u; height: 4 * u; width: (parent.width - 40 * u) * r.progress; border-radius: 2 * u;
+        background: K.purple.mix(#EDEDED66, root.near); visible: r.progress > 0;
+    }
+    Text {
+        x: 0; width: 84 * u; height: 100%; horizontal-alignment: right; vertical-alignment: center;
+        text: r.num; color: white.mix(K.t2, root.near); font-size: 25 * u; font-weight: 600;
+    }
+    Rectangle {
+        x: 104 * u; y: 28 * u; width: 128 * u; height: 72 * u; border-radius: 12 * u;
+        background: #ffffff24.mix(#ffffff12, root.near);
+        if r.logo.width == 0: Text {
+            x: 6 * u; width: parent.width - 12 * u; height: 100%; horizontal-alignment: center; vertical-alignment: center;
+            text: r.name; color: K.t2; font-size: 14 * u; font-weight: 600; wrap: word-wrap; overflow: elide;
+        }
+        Image { x: 8 * u; y: 6 * u; width: 112 * u; height: 60 * u; source: r.logo; image-fit: contain; }
+    }
+    Text {
+        x: 256 * u; y: 24 * u; width: (r.next == "" ? w - 284 : w - 544) * u; height: 40 * u; vertical-alignment: center;
+        text: r.title; color: white.mix(K.t1, root.near); font-size: 27 * u; font-weight: 600; overflow: elide;
+    }
+    if r.fav: Star { x: 256 * u; y: 71 * u; width: 22 * u; height: 22 * u; }
+    Text {
+        x: (r.fav ? 286 : 256) * u; y: 66 * u; width: (r.next == "" ? w - 284 : w - 544) * u - (r.fav ? 30 : 0) * u; height: 32 * u; vertical-alignment: center;
+        text: r.sub; color: K.t2; font-size: 20 * u; overflow: elide;
+    }
+    if r.next != "": Text {
+        x: (w - 260) * u; y: 28 * u; height: 24 * u; vertical-alignment: center;
+        text: "NEXT  ·  " + r.next-at; color: K.t3; font-size: 15 * u; font-weight: 700; letter-spacing: 1.4 * u;
+    }
+    if r.next != "": Text {
+        x: (w - 260) * u; y: 60 * u; width: 240 * u; height: 32 * u; vertical-alignment: center;
+        text: r.next; color: K.t2; font-size: 20 * u; overflow: elide;
+    }
+}
+
+/// One line of what follows on the focused channel.
+component NextLine inherits Rectangle {
+    in property <length> u;
+    in property <string> label;
+    in property <string> at;
+    in property <string> title;
+    in property <bool> lead;
+    height: 40 * u; width: 720 * u;
+    visible: root.title != "";
+    Text { x: 0; height: 100%; vertical-alignment: center; text: root.label; color: K.t3; font-size: 19 * u; font-weight: 600; }
+    Text { x: 94 * u; width: 120 * u; height: 100%; vertical-alignment: center; text: root.at; color: K.t2; font-size: 22 * u; font-weight: 500; }
+    Text { x: 224 * u; width: 496 * u; height: 100%; vertical-alignment: center; text: root.title; color: root.lead ? K.t1 : K.t2; font-size: 22 * u; font-weight: 500; overflow: elide; }
+}
+
+export component LiveView inherits Rectangle {
+    in property <length> page-u;
+    property <length> u: root.page-u * L.nk;
+    // the canvas in those units
+    property <float> vw: L.w / L.nk;
+    property <float> vh: L.h / L.nk;
+    in property <string> clock;
+    in property <string> date;
+    opacity: LivePg.open ? 1 : 0;
+    visible: self.opacity > 0.005;
+    animate opacity { duration: K.move; easing: K.ease; }
+    background: K.bg;
+
+    property <bool> list: LivePg.empty == "";
+    // Geometry. 16:9: the spotlight left, the list right, both centred on a wider screen. Tall: the categories get a line
+    // of their own, the spotlight goes on top (drawn 1.23x, as wide as the screen) and the list under it, its rows a
+    // little narrower (su).
+    property <bool> tall: L.tall && !L.near;
+    // Near square (half of an ultrawide on its side): the spotlight lies across the top, its words beside the picture, and
+    // the list under it has the whole width, drawn 1.35x.
+    property <bool> under: root.tall || L.near;
+    property <float> lw: L.near ? (root.vw - 192) / 1.35 : 944;
+    property <float> ox: root.under ? 0 : (root.vw - 1920) / 2;
+    property <float> sk: root.tall ? (root.vw - 192) / 720 : 1;     // the spotlight's scale
+    property <length> su: root.tall ? root.u * (root.vw - 192) / 944 : L.near ? root.u * 1.35 : root.u;
+    property <length> lx: (root.under ? 96 : 880 + root.ox) * root.u;
+    property <length> ly: (root.tall ? 210 + 740 * root.sk + 40 : L.near ? 654 : 150) * root.u;
+    property <length> head-h: root.under ? root.ly - 14 * root.u : 138 * root.u;
+    // the two numbers every position derives from; a key press mid-animation retargets them from where they are
+    property <float> scroll: LivePg.top;
+    property <float> fsel: LivePg.focus;
+    animate scroll, fsel { duration: LivePg.snap ? 0ms : 200ms; easing: K.ease; }
+
+    // ---- the focus plate: glides from row to row under the words
+    Rectangle {
+        x: root.lx; y: root.ly + (root.fsel - root.scroll) * 142 * root.su; width: root.lw * root.su; height: 128 * root.su;
+        border-radius: 20 * root.su; background: #1C1C1C; visible: root.list;
+        Lit { u: root.su; radius: 20 * root.su; }
+    }
+    // ---- the list
+    if root.list: Rectangle {
+        for r in LivePg.rows: ListRow { w: root.lw; u: root.su; r: r; scroll: root.scroll; fsel: root.fsel; lx: root.lx; ly: root.ly; bottom: root.height + 4 * root.u; }
+    }
+    Rectangle {
+        x: root.lx; y: root.ly + (root.fsel - root.scroll) * 142 * root.su; width: root.lw * root.su; height: 128 * root.su;
+        visible: root.list;
+        Ring { u: root.su; on: 1; radius: 20 * root.su; }
+    }
+    // rows run off the bottom edge into the page colour
+    Rectangle { x: root.lx - 20 * root.u; y: root.height - 70 * root.u; width: (root.lw + 116) * root.su; height: 70 * root.u; background: @linear-gradient(180deg, #00000000 0%, #000000 100%); }
+    // tall: the list slides up under the spotlight's floor (the head below is opaque the same way)
+    if root.under: Rectangle { y: 0; height: root.head-h; background: K.bg; }
+
+    // ---- the spotlight: the focused channel
+    if root.list: Rectangle {
+        // drawn at its 16:9 place, then scaled from that corner (tall) and moved (wide / tall)
+        x: root.ox * root.u; y: (root.tall ? 60 : 0) * root.u;
+        transform-origin: { x: 96 * root.u, y: 150 * root.u };
+        transform-scale: root.sk;
+        // the picture, or the channel's own mark on a quiet panel when it has none
+        Rectangle {
+            x: 96 * root.u; y: 150 * root.u; width: 720 * root.u; height: 405 * root.u; border-radius: 24 * root.u;
+            background: @linear-gradient(135deg, #151515 0%, #0A0A0A 100%);
+            if LivePg.head-logo.width == 0 && LivePg.head-art.width == 0: Text {
+                x: 40 * root.u; width: parent.width - 80 * root.u; height: 100%; horizontal-alignment: center; vertical-alignment: center;
+                text: LivePg.head-name; color: K.t1; font-size: 40 * root.u; font-weight: 700; wrap: word-wrap; overflow: elide;
+            }
+            Image {
+                x: 200 * root.u; y: 112 * root.u; width: 320 * root.u; height: 180 * root.u; source: LivePg.head-logo; image-fit: contain;
+                visible: LivePg.head-art.width == 0;
+            }
+            Image {
+                property <float> fi: LivePg.head-art.width > 0 ? 1 : 0;
+                animate fi { duration: 300ms; easing: K.ease; }
+                width: 100%; height: 100%; source: LivePg.head-art; image-fit: fill; opacity: self.fi; visible: self.fi > 0.01;
+            }
+            Rectangle { border-radius: 24 * root.u; border-width: 1 * root.u; border-color: #ffffff1f; }
+            LiveTag { x: 20 * root.u; y: 20 * root.u; u: root.u; }
+            if LivePg.head-fav: Rectangle {
+                x: parent.width - self.width - 20 * root.u; y: 20 * root.u; height: 32 * root.u; width: fv.preferred-width + 54 * root.u; border-radius: 8 * root.u;
+                background: #000000cc;
+                Star { x: 10 * root.u; y: 5 * root.u; width: 22 * root.u; height: 22 * root.u; }
+                fv := Text { x: 40 * root.u; height: 100%; vertical-alignment: center; text: "FAVORITE"; color: white; font-size: 16 * root.u; font-weight: 700; letter-spacing: 1 * root.u; }
+            }
+        }
+        // the words: under the picture, or beside it (near square), drawn as large as that place allows
+        Rectangle {
+            x: (L.near ? 768 : 0) * root.u; y: (L.near ? -424 : 0) * root.u;
+            transform-origin: { x: 96 * root.u, y: 578 * root.u };
+            transform-scale: L.near ? (root.vw - 960) / 720 : 1;
+        hn := Text {
+            x: 96 * root.u; y: 578 * root.u; height: 30 * root.u; vertical-alignment: center;
+            text: LivePg.head-num; color: K.purple; font-size: 20 * root.u; font-weight: 700; letter-spacing: 1.4 * root.u;
+        }
+        Text {
+            x: hn.x + hn.preferred-width + (LivePg.head-num == "" ? 0 : 14) * root.u; y: 578 * root.u; height: 30 * root.u; width: 720 * root.u - hn.preferred-width - 14 * root.u; vertical-alignment: center;
+            text: LivePg.head-eyebrow; color: K.t2; font-size: 20 * root.u; font-weight: 600; letter-spacing: 1.4 * root.u; overflow: elide;
+        }
+        Text {
+            x: 94 * root.u; y: 610 * root.u; width: 724 * root.u; height: 64 * root.u; vertical-alignment: center;
+            text: LivePg.head-title; color: white; font-size: 48 * root.u; font-weight: 700; letter-spacing: -1 * root.u; overflow: elide;
+        }
+        Text {
+            x: 96 * root.u; y: 678 * root.u; width: 720 * root.u; height: 36 * root.u; vertical-alignment: center;
+            text: LivePg.head-when; color: K.t1; font-size: 25 * root.u; font-weight: 500; overflow: elide;
+        }
+        // progress: one track, one fill; the fill slides as the minutes pass
+        Rectangle {
+            x: 96 * root.u; y: 728 * root.u; width: 720 * root.u; height: 6 * root.u; border-radius: 3 * root.u; background: #ffffff1f;
+            visible: LivePg.head-progress > 0;
+            Rectangle {
+                property <float> p: LivePg.head-progress;
+                animate p { duration: 300ms; easing: K.ease; }
+                x: 0; width: max(parent.height, parent.width * self.p); border-radius: 3 * root.u; background: K.purple;
+            }
+        }
+        // what follows
+        NextLine { x: 96 * root.u; y: 760 * root.u; u: root.u; label: "Next"; at: LivePg.n1-at; title: LivePg.n1; lead: true; }
+        NextLine { x: 96 * root.u; y: 800 * root.u; u: root.u; label: "Later"; at: LivePg.n2-at; title: LivePg.n2; }
+        NextLine { x: 96 * root.u; y: 840 * root.u; u: root.u; at: LivePg.n3-at; title: LivePg.n3; }
+        }
+    }
+    // the keys, in plain words
+    if root.list: Hints {
+        x: (96 + root.ox) * root.u; y: root.under ? root.ly - 58 * root.u : root.height - 82 * root.u; height: 32 * root.u; u: root.u; spacing: 24 * root.u;
+        keys: [{ key: "OK", does: "watch" }, { key: "Hold OK", does: "favorite" }, { key: "◀ ▶", does: "categories" }, { key: "0–9", does: "channel" }];
+    }
+
+    // ---- nothing to show
+    if !root.list: Rectangle {
+        property <length> mid: (root.tall ? 210 * root.u + root.height : 138 * root.u + root.height) / 2 - 40 * root.u;
+        Rectangle {
+            x: (parent.width - self.width) / 2; y: parent.mid - 170 * root.u; width: 132 * root.u; height: self.width; border-radius: self.width / 2;
+            background: #000000; border-width: 1.5 * root.u; border-color: #ffffff24;
+            Star { x: 38 * root.u; y: 38 * root.u; width: 56 * root.u; height: 56 * root.u; }
+        }
+        Text { y: parent.mid; width: 100%; horizontal-alignment: center; text: LivePg.empty; color: white; font-size: 44 * root.u; font-weight: 700; letter-spacing: -0.8 * root.u; }
+        Text {
+            x: (parent.width - self.width) / 2; y: parent.mid + 70 * root.u; width: min(760 * root.u, parent.width - 192 * root.u);
+            horizontal-alignment: center; wrap: word-wrap; text: LivePg.empty-sub; color: K.t2; font-size: 25 * root.u;
+        }
+    }
+
+    // ---- head (opaque: rows scroll under it): title, categories, clock
+    Rectangle { x: 0; y: 0; width: 100%; height: root.tall ? 210 * root.u : 138 * root.u; background: K.bg; }
+    // a soft edge where the list slides under the head (static)
+    Rectangle { y: (root.under ? root.head-h : 138 * root.u); height: 36 * root.u; visible: root.scroll > 0; background: @linear-gradient(180deg, K.bg 0%, #00000000 100%); }
+    Text { x: 96 * root.u; y: 46 * root.u; height: 70 * root.u; vertical-alignment: center; text: "Live TV"; color: white; font-size: 50 * root.u; font-weight: 700; letter-spacing: -1 * root.u; }
+    Rectangle {
+        x: (root.tall ? 84 : 300) * root.u; y: (root.tall ? 118 : 40) * root.u; width: (root.tall ? root.vw - 168 : root.vw - 640) * root.u; height: 82 * root.u; clip: true;
+        HorizontalLayout {
+            x: (12 - max(0, LivePg.chip - (root.tall ? 2 : 4)) * 150) * root.u; y: 13 * root.u; height: 56 * root.u; spacing: 12 * root.u; alignment: start;
+            animate x { duration: K.move; easing: K.ease; }
+            for c[i] in LivePg.chips: Chip { u: root.u; text: c; current: i == LivePg.chip; }
+        }
+        // the strip runs out under the page colour at both ends
+        Rectangle { x: 0; width: 40 * root.u; background: @linear-gradient(90deg, #000000 0%, #00000000 100%); visible: LivePg.chip > 4; }
+        Rectangle { x: parent.width - 64 * root.u; width: 64 * root.u; background: @linear-gradient(90deg, #00000000 0%, #000000 100%); }
+    }
+    Text { x: (root.vw - 120) * root.u - self.width; y: 50 * root.u; text: "Loon"; color: K.t1; font-size: 30 * root.u; font-weight: 500; }
+
+    // ---- number entry, cable-box style: the digits and the channel they land on
+    Rectangle {
+        property <bool> on: LivePg.entry != "";
+        property <float> a: on ? 1 : 0;
+        animate a { duration: 150ms; easing: K.ease; }
+        x: (root.width - self.width) / 2; y: (150 - 14 * a) * root.u; width: max(360 * root.u, en.preferred-width + 280 * root.u); height: 120 * root.u;
+        border-radius: 28 * root.u; background: #0D0D0D; border-width: 2 * root.u; border-color: K.purple;
+        visible: a > 0.01;
+        Text { x: 40 * root.u; width: 180 * root.u; height: 100%; vertical-alignment: center; text: LivePg.entry; color: white; font-size: 64 * root.u; font-weight: 700; letter-spacing: 4 * root.u; }
+        en := Text { x: 230 * root.u; height: 100%; vertical-alignment: center; text: LivePg.entry-name; color: K.t1; font-size: 26 * root.u; font-weight: 500; }
+    }
+}

@@ -1,0 +1,37 @@
+// The browse-and-play pages in one layer over home and YouTube (each fades in when its page is open), then the idle
+// overlay on top of everything. app.slint places only this.
+import { PCard, PRow } from "kit.slint";
+import { TitleView, TitlePg, TPill, TEp, TWatch } from "title.slint";
+import { SearchView, SearchPg } from "search.slint";
+import { UhdView, UhdPg } from "uhd.slint";
+import { LiveView, LivePg, LRow } from "live.slint";
+import { SportsView, SportsPg, SRow, STeam } from "sports.slint";
+import { SettingsView, CardsPg, SCard } from "settings.slint";
+import { BluetoothView, BtPg, BRow } from "bluetooth.slint";
+import { RemoteView, RemotePg } from "remote.slint";
+import { AmbientView, IdlePg } from "ambient.slint";
+import { VoicePanel, VoicePg } from "voice.slint";
+import { YoutubeView, YtPg, YCard, YList } from "youtube.slint";
+export { PCard, PRow, TitlePg, TPill, TEp, TWatch, SearchPg, UhdPg, LivePg, LRow, SportsPg, SRow, STeam, CardsPg, SCard, BtPg, BRow, IdlePg, VoicePg, YtPg, YCard, YList, RemotePg }
+
+export component PagesView inherits Rectangle {
+    in property <length> u;
+    in property <string> clock;
+    in property <string> date;
+    in property <image> wallpaper;
+    in property <image> backdrop;
+    /// A page is fully faded in (each has an opaque background): the home and YouTube under it need no drawing. On a
+    /// Mali-G31 the full-screen overdraw of the layers beneath cost more than the page itself.
+    out property <bool> covers: search.opacity > 0.999 || uhd.opacity > 0.999 || live.opacity > 0.999 || sports.opacity > 0.999 || settings.opacity > 0.999 || bluetooth.opacity > 0.999 || youtube.opacity > 0.999 || remote.opacity > 0.999 || title.solid;
+    search := SearchView { u: root.u; clock: root.clock; }
+    uhd := UhdView { u: root.u; clock: root.clock; }
+    live := LiveView { page-u: root.u; clock: root.clock; date: root.date; }
+    sports := SportsView { page-u: root.u; clock: root.clock; date: root.date; }
+    settings := SettingsView { u: root.u; clock: root.clock; }
+    bluetooth := BluetoothView { u: root.u; clock: root.clock; }
+    youtube := YoutubeView { u: root.u; }
+    remote := RemoteView { u: root.u; clock: root.clock; }
+    title := TitleView { u: root.u; clock: root.clock; }
+    AmbientView { u: root.u; clock: root.clock; wallpaper: root.wallpaper; backdrop: root.backdrop; }
+    VoicePanel { u: root.u; }
+}

@@ -1,0 +1,334 @@
+// Title page (OK on a card) and the compact hold menu (hold OK / Menu). Driven by src/pages/title.rs through TitlePg.
+// Layout: art full-bleed, poster + text, one row of action pills, and under them one page that scrolls a step per level:
+// Episodes (seasons + cards, focus on the next episode), More like this, Recommended for you. Watch on shows its apps instead.
+// Down enters (Play/Episodes land on the next episode, More like this on its row), Up walks back, Back returns to the pills.
+import { K, L, PCard, PRow, Pill, Poster, PosterRow, Popover, PickRow, KeyHint, Ring } from "kit.slint";
+
+export struct TPill { label: string, plain: string, icon: string, on: bool, play: bool }
+export struct TEp { label: string, name: string, text: string, img: image, resume: bool, next: bool, watched: bool, info: string }
+export struct TWatch { name: string, note: string }
+
+export global TitlePg {
+    in property <bool> open;
+    in property <bool> menu;
+    in property <string> eyebrow;
+    in property <string> title;
+    in property <string> meta;
+    in property <[string]> genres;
+    in property <string> summary;
+    in property <string> where-line;
+    in property <string> starring;
+    in property <image> poster;
+    in property <image> backdrop;
+    in property <color> accent: #EDEDED;
+    in property <float> progress;
+    in property <[TPill]> pills;
+    in property <int> pill;
+    in property <bool> in-panel;
+    in property <int> prow;
+    // "page" | "watch" | ""
+    in property <string> panel;
+    // 0 = the pills (head of the page), 1 = episodes, 2 = More like this / Recommended
+    in property <int> level;
+    in property <string> ep-note;
+    in property <[string]> seasons;
+    in property <int> season;
+    in property <[TEp]> eps;
+    in property <int> ep;
+    in property <PRow> related;
+    in property <int> rel;
+    in property <PRow> recs;
+    in property <int> rec;
+    // the PC: who is in it, and what the picked one is in
+    in property <PRow> cast;
+    in property <int> who;
+    in property <PRow> films;
+    in property <int> film;
+    in property <[TWatch]> watch;
+    in property <int> wcol;
+}
+
+export component TitleView inherits Rectangle {
+    in property <length> u;
+    in property <string> clock;
+    property <bool> full: TitlePg.open && !TitlePg.menu;
+    /// the page is fully faded in over everything: the screens under it are not drawn (app.slint)
+    out property <bool> solid: page.opacity > 0.999;
+
+    // ---------------- full page
+    page := Rectangle {
+        opacity: root.full ? 1 : 0;
+        visible: self.opacity > 0.005;
+        animate opacity { duration: K.move; easing: K.ease; }
+        background: K.window;
+        // already darkened by the left and bottom scrims (images::bake_title): one opaque texture, no layers. Tall: a 16:9
+        // band at the top that runs out into the window colour; the page reads down from it.
+        Image { y: 0; width: 100%; height: L.tall ? root.width * 9 / 16 : parent.height; source: TitlePg.backdrop; image-fit: L.tall ? fill : cover; }
+        if L.tall: Rectangle {
+            y: root.width * 9 / 16 - 300 * root.u; height: 301 * root.u;
+            background: @linear-gradient(180deg, #00000000 0%, #000000 100%);
+        }
+        Text { x: (L.w - 120) * root.u - self.width; y: 50 * root.u; text: "Loon"; color: K.t1; font-size: 30 * root.u; font-weight: 500; }
+
+        // the sticky head once the page has scrolled: eyebrow + title, where the full head was
+        // (the words fade by their colour: a fading group is drawn to its own surface every frame, too slow for the Fire Stick)
+        Rectangle {
+            property <float> a: page.head ? 0 : 1;
+            visible: self.a > 0.005;
+            animate a { duration: K.move; easing: K.ease; }
+            Text { x: 120 * root.u; y: 52 * root.u; text: TitlePg.eyebrow; color: TitlePg.accent.mix(#E4E4E4, 0.3).with-alpha(parent.a); font-size: 21 * root.u; font-weight: 600; letter-spacing: 2.2 * root.u; }
+            Text { x: 120 * root.u; y: 84 * root.u; width: (L.w - 420) * root.u; text: TitlePg.title; color: white.with-alpha(parent.a); font-size: 52 * root.u; font-weight: 700; letter-spacing: -1.2 * root.u; overflow: elide; }
+        }
+
+        // ---- the page: one column, moved up a step per level (the backdrop and the clock stay). Tall: the head is taller
+        // (poster, then the text under it) and the episodes fit under it, so the column moves only for the rows below;
+        // a page that fits the screen whole never moves.
+        property <bool> tall: L.tall;
+        property <bool> has-eps: TitlePg.seasons.length > 0 && TitlePg.panel == "page";
+        property <bool> has-rel: TitlePg.related.items.length > 0 && TitlePg.panel == "page";
+        property <bool> has-rec: TitlePg.recs.items.length > 0 && TitlePg.panel == "page";
+        property <float> sec-y: self.tall ? 1180 : 730;
+        property <float> ew: self.tall ? 440 : 320;              // an episode card's width (16:9 picture)
+        property <float> sec-h: 116 + self.ew * 9 / 16 + 174;
+        property <length> rel-y: (self.sec-y + (self.has-eps ? (self.tall ? 590 : 470) : 0)) * root.u;
+        // a tall page that scrolls has room for big posters; one that fits whole keeps the small ones
+        property <float> card: !self.tall ? 150 : self.fits ? 160 : 250;
+        // (180: the caption and the focused title's one-line story, clear of the next row's name)
+        property <length> rec-y: self.rel-y + (self.has-rel ? (self.tall ? self.card * 1.5 + 180 : 400) : 0) * root.u;
+        property <length> cast-y: self.rec-y + (self.has-rec ? (self.tall ? self.card * 1.5 + 180 : 400) : 0) * root.u;
+        property <length> films-y: self.cast-y + (self.tall ? self.card * 1.5 + 180 : 400) * root.u;
+        property <bool> fits: self.tall && TitlePg.cast.items.length == 0 && self.rel-y + ((self.has-rel ? 420 : 0) + (self.has-rec ? 344 : 0)) * root.u <= root.height;
+        // the head stays on screen (instead of the sticky one)
+        property <bool> head: TitlePg.level == 0 || self.fits || (self.tall && TitlePg.level == 1);
+        col := Rectangle {
+            y: page.fits || TitlePg.level == 0 || (page.tall && TitlePg.level == 1) ? 0
+                : TitlePg.level == 1 ? -520 * root.u
+                : (page.tall ? 260 : 210) * root.u - (TitlePg.prow == 5 ? page.cast-y : TitlePg.prow == 4 && page.has-rec ? page.rec-y : TitlePg.prow == 4 ? page.cast-y : page.rel-y);
+            height: parent.height;
+            animate y { duration: K.move; easing: K.ease; }
+
+            // head: poster, text, pills (gone once the page scrolls)
+            Rectangle {
+                // a tall page with episodes moves the head right off the screen: nothing to fade
+                opacity: page.head || (page.tall && page.has-eps) ? 1 : 0;
+                visible: self.opacity > 0.005;
+                animate opacity { duration: K.move; easing: K.ease; }
+                Rectangle {
+                    x: 120 * root.u; y: (page.tall ? 150 : 120) * root.u; width: 300 * root.u; height: 450 * root.u; border-radius: 16 * root.u;
+                    background: K.s2; clip: true;
+                    Image { width: 100%; height: 100%; source: TitlePg.poster; image-fit: cover; }
+                    Rectangle { border-radius: parent.border-radius; border-width: 2 * root.u; border-color: TitlePg.accent.with-alpha(0.55); }
+                }
+                VerticalLayout {
+                    x: (page.tall ? 120 : 480) * root.u; y: (page.tall ? 630 : 120) * root.u;
+                    width: (page.tall ? L.w - 240 : L.w - 620) * root.u; height: (page.tall ? 400 : 470) * root.u;
+                    alignment: start; spacing: 12 * root.u;
+                    Text { text: TitlePg.eyebrow; color: TitlePg.accent.mix(#E4E4E4, 0.3); font-size: 21 * root.u; font-weight: 600; letter-spacing: 2.2 * root.u; }
+                    Text {
+                        text: TitlePg.title; color: white; font-size: (TitlePg.title.character-count > 34 ? 50 : 66) * root.u; font-weight: 700;
+                        letter-spacing: -1.4 * root.u; wrap: word-wrap; overflow: elide; max-height: 160 * root.u;
+                    }
+                    Text { text: TitlePg.meta; color: K.t1; font-size: 26 * root.u; font-weight: 500; overflow: elide; }
+                    // genres as tags
+                    if TitlePg.genres.length > 0: HorizontalLayout {
+                        spacing: 10 * root.u; alignment: start; padding-top: 6 * root.u; padding-bottom: 10 * root.u;
+                        for gn in TitlePg.genres: Rectangle {
+                            height: 34 * root.u; width: gt.preferred-width + 28 * root.u; border-radius: 10 * root.u;
+                            background: #EDEDED1f; border-width: 1 * root.u; border-color: #EDEDED40;
+                            gt := Text { text: gn; color: #FFFFFF; font-size: 19 * root.u; font-weight: 600; }
+                        }
+                    }
+                    Text { text: TitlePg.summary; color: #C8C8C8; font-size: 24 * root.u; wrap: word-wrap; overflow: elide; max-height: (page.tall || TitlePg.starring != "" ? 100 : 130) * root.u; }
+                    if TitlePg.starring != "": Text { text: "With " + TitlePg.starring; color: K.t2; font-size: 22 * root.u; overflow: elide; }
+                    if TitlePg.where-line != "": Text { text: TitlePg.where-line; color: K.t1; font-size: 23 * root.u; font-weight: 500; overflow: elide; }
+                }
+
+                // ---- action pills: one row, scrolled so the focused pill is always on screen
+                pills := Rectangle {
+                    x: 120 * root.u; y: (page.tall ? 1070 : 612) * root.u; width: (L.w - 120) * root.u; height: 84 * root.u; clip: true; // runs off the screen's edge, like the posters
+                    // scrolled by the focused pill's real place and width (pills differ: "Remove from Continue Watching" is wide)
+                    property <length> shift: 0;
+                    function reveal(px: length, pw: length) {
+                        if (px - self.shift < 0) { self.shift = px; }
+                        else if (px + pw - self.shift > self.width - 120 * root.u) { self.shift = px + pw - (self.width - 120 * root.u); }
+                    }
+                    HorizontalLayout {
+                        x: -pills.shift; spacing: 18 * root.u; alignment: start;
+                        animate x { duration: K.move; easing: K.ease; }
+                        for p[i] in TitlePg.pills: Rectangle {
+                            property <bool> f: i == TitlePg.pill && !TitlePg.in-panel;
+                            property <length> pad: (p.play ? 36 : 22) * root.u;
+                            init => { if (self.f) { pills.reveal(self.x, self.width); } }
+                            changed f => { if (self.f) { pills.reveal(self.x, self.width); } }
+                            width: t.preferred-width + 30 * root.u + 2 * self.pad;
+                            height: (p.play ? 76 : 64) * root.u;
+                            y: (p.play ? 4 : 10) * root.u;
+                            border-radius: self.height / 2;
+                            background: f ? K.purple : p.play ? #ffffff2e : p.on ? #ffffff24 : #ffffff10;
+                            border-width: f ? 0 : 1 * root.u;
+                                                        border-color: p.on ? K.purple.with-alpha(0.7) : #ffffff26;
+                            animate background { duration: 150ms; easing: K.ease; }
+                            Path {
+                                x: parent.pad; y: (parent.height - self.height) / 2 - (p.play && TitlePg.progress > 0 ? 3 : 0) * root.u;
+                                width: 24 * root.u; height: 24 * root.u; viewbox-width: 24; viewbox-height: 24;
+                                commands: p.icon; fill: p.play ? (f ? #050505 : white) : transparent; stroke-width: 2.4 * root.u; stroke-line-join: round;
+                                stroke: f ? #050505 : p.on ? K.purple.mix(white, 0.4) : K.t2;
+                            }
+                            t := Text {
+                                x: parent.pad + 30 * root.u; y: (parent.height - self.preferred-height) / 2 - (p.play && TitlePg.progress > 0 ? 3 : 0) * root.u;
+                                text: p.plain; color: f ? #050505 : white;
+                                font-size: (p.play ? 28 : 23) * root.u; font-weight: p.play || f ? 600 : 500;
+                            }
+                            if p.play && TitlePg.progress > 0: Rectangle {
+                                x: 40 * root.u; y: parent.height - 15 * root.u; width: parent.width - 80 * root.u; height: 5 * root.u;
+                                border-radius: self.height / 2; background: f ? #05050533 : #ffffff33;
+                                Rectangle { x: 0; width: max(parent.height, parent.width * TitlePg.progress); border-radius: parent.border-radius; background: f ? #050505 : white; }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if TitlePg.panel == "watch": HorizontalLayout {
+                x: 120 * root.u; y: (page.tall ? 1200 : 750) * root.u; height: 120 * root.u; spacing: 22 * root.u; alignment: start;
+                for w[i] in TitlePg.watch: Rectangle {
+                    property <bool> f: TitlePg.in-panel && i == TitlePg.wcol;
+                    width: max(nm.preferred-width, nt.preferred-width) + 64 * root.u;
+                    border-radius: 20 * root.u;
+                    background: f ? K.pick : K.glass; border-width: (f ? 3 : 1) * root.u; border-color: f ? K.purple : K.rim;
+                    nm := Text { x: 32 * root.u; y: 24 * root.u; text: w.name; color: white; font-size: 28 * root.u; font-weight: 600; }
+                    nt := Text { x: 32 * root.u; y: 70 * root.u; text: w.note; color: f ? K.t1 : K.t3; font-size: 20 * root.u; }
+                }
+            }
+
+            // ---- Episodes: heading, seasons, cards (the next one marked UP NEXT), the focused one's story
+            if page.has-eps: sec := Rectangle {
+                y: page.sec-y * root.u; height: page.sec-h * root.u;
+                opacity: TitlePg.level <= 1 || page.fits ? 1 : 0;
+                visible: self.opacity > 0.005;
+                animate opacity { duration: page.tall ? 120ms : K.move; easing: K.ease; }
+                property <bool> on-eps: TitlePg.in-panel && TitlePg.prow == 1;
+                HorizontalLayout {
+                    x: 120 * root.u; y: 0; height: 34 * root.u; spacing: 18 * root.u; alignment: start;
+                    Text { text: "Episodes"; color: TitlePg.level == 1 ? white : K.t1; font-size: 26 * root.u; font-weight: 600; vertical-alignment: center; }
+                    Text { text: TitlePg.ep-note; color: K.t3; font-size: 20 * root.u; vertical-alignment: center; }
+                }
+                // scrolled so the open season's pill is always on screen (a show of twenty seasons ran off the edge)
+                property <length> sshift: 0;
+                function show-season(px: length, pw: length) {
+                    if (px - self.sshift < 0) { self.sshift = max(0, px - 200 * root.u); }
+                    else if (px + pw - self.sshift > (L.w - 240) * root.u) { self.sshift = px + pw - (L.w - 440) * root.u; }
+                }
+                HorizontalLayout {
+                    x: 120 * root.u - sec.sshift; y: 50 * root.u; height: 48 * root.u; spacing: 12 * root.u; alignment: start;
+                    animate x { duration: K.move; easing: K.ease; }
+                    for s[i] in TitlePg.seasons: Pill {
+                        init => { if (self.current) { sec.show-season(self.x, self.width); } }
+                        changed current => { if (self.current) { sec.show-season(self.x, self.width); } }
+                        u: root.u; text: s; height: 48 * root.u; size: 21 * root.u;
+                        focused: TitlePg.in-panel && TitlePg.prow == 0 && i == TitlePg.season;
+                        current: i == TitlePg.season;
+                    }
+                }
+                for e[i] in TitlePg.eps: Rectangle {
+                    property <int> d: i - max(0, TitlePg.ep - (page.tall ? 1 : 3));
+                    property <bool> f: sec.on-eps && i == TitlePg.ep;
+                    property <float> ih: page.ew * 9 / 16;
+                    x: (120 + d * (page.ew + 24)) * root.u; y: 116 * root.u; width: page.ew * root.u; height: (self.ih + 160) * root.u;
+                    visible: d >= -1 && self.x < root.width;
+                    animate x { duration: K.move; easing: K.ease; }
+                    Rectangle {
+                        y: 0; height: parent.ih * root.u; border-radius: 12 * root.u; background: K.s2; clip: true;
+                        Image { width: 100%; height: 100%; source: e.img; image-fit: cover; }
+                        if e.watched: Rectangle { background: #00000070; }
+                        if e.next || e.watched: Rectangle {
+                            x: 10 * root.u; y: 10 * root.u; width: rt.preferred-width + 22 * root.u; height: 32 * root.u; border-radius: 8 * root.u;
+                            background: e.next ? K.purple : #000000c8;
+                            rt := Text { text: e.resume ? "Resume" : e.next ? "Up next" : "✓ Watched"; color: e.next ? #050505 : white; font-size: 18 * root.u; font-weight: 700; }
+                        }
+                    }
+                    // the focus ring sits outside the picture (which clips), like the posters'
+                    Rectangle { y: 0; height: parent.ih * root.u; Ring { u: root.u; on: f ? 1 : 0; radius: 12 * root.u; } }
+                    Text { y: (parent.ih + 12) * root.u; width: 100%; text: e.label; color: f ? white : K.t2; font-size: 20 * root.u; font-weight: 600; overflow: elide; }
+                    if f: Text { y: (parent.ih + 46) * root.u; width: 100%; text: e.info; color: K.t2; font-size: 18 * root.u; overflow: elide; }
+                }
+                // the focused episode's story, under the row (wider than a card)
+                if sec.on-eps: Text {
+                    x: 120 * root.u; y: (116 + page.ew * 9 / 16 + 80) * root.u; width: min(1300, L.w - 240) * root.u; height: 80 * root.u;
+                    text: TitlePg.eps[TitlePg.ep].text; color: K.t2; font-size: 21 * root.u; wrap: word-wrap; overflow: elide;
+                }
+            }
+
+            // ---- More like this, Recommended for you
+            if page.has-rel: PosterRow {
+                visible: TitlePg.prow < 4;   // scrolled past: it would lie under the sticky head
+                x: 0; y: page.rel-y; width: root.width; u: root.u; card-w: page.card * root.u;
+                data: TitlePg.related; at: TitlePg.rel; active: TitlePg.in-panel && TitlePg.prow == 2;
+            }
+            if TitlePg.recs.items.length > 0 && TitlePg.panel == "page": PosterRow {
+                visible: TitlePg.prow < 5;
+                x: 0; y: page.rec-y; width: root.width; u: root.u; card-w: page.card * root.u;
+                data: TitlePg.recs; at: TitlePg.rec; active: TitlePg.in-panel && TitlePg.prow == 3;
+            }
+            if TitlePg.cast.items.length > 0 && TitlePg.panel == "page": PosterRow {
+                x: 0; y: page.cast-y; width: root.width; u: root.u; card-w: page.card * root.u;
+                data: TitlePg.cast; at: TitlePg.who; active: TitlePg.in-panel && TitlePg.prow == 4;
+            }
+            if TitlePg.films.items.length > 0 && TitlePg.panel == "page": PosterRow {
+                x: 0; y: page.films-y; width: root.width; u: root.u; card-w: page.card * root.u;
+                data: TitlePg.films; at: TitlePg.film; active: TitlePg.in-panel && TitlePg.prow == 5;
+            }
+        }
+    }
+
+    // ---------------- hold menu: a command palette on the right, over the home screen
+    Rectangle {
+        opacity: TitlePg.open && TitlePg.menu ? 1 : 0;
+        visible: self.opacity > 0.005;
+        animate opacity { duration: 180ms; easing: K.ease; }
+        Rectangle { x: parent.width * 0.45; width: parent.width * 0.55; background: @linear-gradient(90deg, #00000000 0%, #0000008c 20%, #000000e6 100%); } // only where the menu is: one less full-screen blend
+    }
+    Popover {
+        u: root.u; shown: TitlePg.open && TitlePg.menu;
+        x: (L.tall ? L.w - 720 : L.w - 680) * root.u; y: (L.tall ? 170 : min(120, (L.h - 170 - TitlePg.pills.length * 68) / 2)) * root.u; width: (L.tall ? 620 : 580) * root.u; height: (170 + TitlePg.pills.length * 68) * root.u;
+        Rectangle {
+            x: 28 * root.u; y: 16 * root.u; width: 36 * root.u; height: 54 * root.u; border-radius: 6 * root.u; clip: true; background: K.s2;
+            Image { width: 100%; height: 100%; source: TitlePg.poster; image-fit: cover; }
+        }
+        Text { x: 80 * root.u; y: 16 * root.u; height: 54 * root.u; vertical-alignment: center; width: parent.width - 112 * root.u; text: TitlePg.title; color: white; font-size: 28 * root.u; font-weight: 700; overflow: elide; }
+        Rectangle { x: 0; y: 86 * root.u; width: parent.width; height: 1 * root.u; background: K.hair; }
+        // the pick: one plate that glides to the chosen line
+        PickRow {
+            u: root.u; picked: true;
+            x: 14 * root.u; y: (98 + TitlePg.pill * 68) * root.u; width: parent.width - 28 * root.u; height: 60 * root.u;
+            animate y { duration: 160ms; easing: K.ease; }
+        }
+        for p[i] in TitlePg.pills: Rectangle {
+            property <bool> picked: i == TitlePg.pill;
+            x: 14 * root.u; y: (98 + i * 68) * root.u; width: parent.width - 28 * root.u; height: 60 * root.u;
+            Path {
+                x: 24 * root.u; y: (parent.height - self.height) / 2; width: 26 * root.u; height: 26 * root.u; viewbox-width: 24; viewbox-height: 24;
+                commands: p.icon; fill: transparent; stroke-width: 2.2 * root.u;
+                stroke: parent.picked ? K.t1 : p.on ? K.purple.mix(white, 0.4) : K.t3;
+            }
+            Text { x: 70 * root.u; width: parent.width - 160 * root.u; height: 100%; vertical-alignment: center; text: p.plain; color: parent.picked ? white : K.t2; font-size: 24 * root.u; font-weight: parent.picked ? 600 : 500; overflow: elide; }
+            // its number key, like a command palette's shortcut
+            if i < 9: Rectangle {
+                x: parent.width - 50 * root.u; y: (parent.height - self.height) / 2; width: 30 * root.u; height: 30 * root.u; border-radius: 7 * root.u;
+                background: i == TitlePg.pill ? K.l3 : transparent; border-width: 1 * root.u; border-color: i == TitlePg.pill ? K.pop-edge : K.hair;
+                Text { text: i + 1; color: i == TitlePg.pill ? K.t1 : K.t3; font-size: 17 * root.u; font-weight: 600; }
+            }
+            if p.on: Rectangle {
+                x: parent.width - 76 * root.u; y: (parent.height - self.height) / 2; width: 12 * root.u; height: self.width; border-radius: self.width / 2;
+                background: K.purple;
+            }
+        }
+        Rectangle { x: 0; y: parent.height - 62 * root.u; width: parent.width; height: 1 * root.u; background: K.hair; }
+        HorizontalLayout {
+            x: 32 * root.u; y: parent.height - 47 * root.u; height: 32 * root.u; spacing: 28 * root.u; alignment: start;
+            KeyHint { u: root.u; key: "OK"; does: "choose"; }
+            KeyHint { u: root.u; key: "Back"; does: "close"; }
+            KeyHint { u: root.u; key: "1–9"; does: "jump"; }
+        }
+    }
+}

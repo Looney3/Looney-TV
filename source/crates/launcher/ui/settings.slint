@@ -1,0 +1,71 @@
+// Settings (old grid of glass cards): one card per area, the focused card's details on the right.
+// Sign-ins and Sources open their own screens (app.slint). Driven by src/pages/cards.rs through CardsPg.
+import { K, L, PageHead, Popover, KeyHint, Lit, Callout } from "kit.slint";
+
+export struct SCard { title: string, value: string, icon: string }
+
+export global CardsPg {
+    in property <bool> open;
+    in property <[SCard]> cards;
+    in property <int> focus;
+    in property <string> detail-title;
+    in property <[string]> detail;
+    in property <string> action;
+    in property <string> note;
+    in property <bool> note-warn;
+}
+
+export component SettingsView inherits Rectangle {
+    in property <length> u;
+    in property <string> clock;
+    opacity: CardsPg.open ? 1 : 0;
+    visible: self.opacity > 0.005;
+    animate opacity { duration: K.move; easing: K.ease; }
+    background: K.bg;
+
+    PageHead { u: root.u; title: "Settings"; keys: [{ key: "OK", does: "open" }, { key: "Back", does: "leave" }]; clock: root.clock; }
+
+    // tall: the three columns share the width, the panel goes under them
+    property <float> cw: L.tall ? (L.w - 240 - 48) / 3 : 296;
+    property <float> rh: L.near ? 236 : 270;
+    // the focus: one purple plate that glides from card to card (under the cards' glass, which tints it)
+    Rectangle {
+        x: (120 + mod(CardsPg.focus, 3) * (root.cw + 24)) * root.u; y: (200 + floor(CardsPg.focus / 3) * root.rh) * root.u;
+        width: root.cw * root.u; height: (L.near ? 218 : 246) * root.u; border-radius: 26 * root.u;
+        background: K.pick; border-width: 3 * root.u; border-color: K.purple;
+        animate x, y { duration: 200ms; easing: K.ease; }
+        Lit { u: root.u; radius: 26 * root.u; }
+    }
+    for c[i] in CardsPg.cards: Rectangle {
+        property <bool> f: i == CardsPg.focus;
+        x: (120 + mod(i, 3) * (root.cw + 24)) * root.u; y: (200 + floor(i / 3) * root.rh) * root.u;
+        width: root.cw * root.u; height: (L.near ? 218 : 246) * root.u; border-radius: 26 * root.u;
+        background: f ? transparent : K.glass; border-width: f ? 0 : 1 * root.u; border-color: K.rim;
+        Path {
+            x: 28 * root.u; y: 30 * root.u; width: 48 * root.u; height: 48 * root.u; viewbox-width: 24; viewbox-height: 24;
+            commands: c.icon; stroke: f ? K.purple.mix(white, 0.6) : white; stroke-width: 3.2 * root.u; fill: transparent;
+        }
+        Text { x: 28 * root.u; y: 120 * root.u; text: c.title; color: white; font-size: 28 * root.u; font-weight: 700; }
+        Text {
+            x: 28 * root.u; y: 162 * root.u; width: parent.width - 56 * root.u; height: 64 * root.u;
+            text: c.value; color: f ? K.t1 : K.t2; font-size: 19 * root.u; wrap: word-wrap; overflow: elide; vertical-alignment: top;
+        }
+    }
+
+    Popover {
+        u: root.u;
+        x: (L.tall ? 120 : 1120) * root.u; y: (L.near ? 930 : L.tall ? 1030 : 200) * root.u;
+        width: (L.tall ? L.w - 240 : L.w - 1240) * root.u; height: min(L.tall ? L.h - (L.near ? 1000 : 1110) : 786 + L.dy, max(360, 114 + CardsPg.detail.length * 46 + (CardsPg.note != "" ? 100 : 0) + (CardsPg.action != "" ? 110 : 30))) * root.u; // ends under its content 
+        Text { x: 40 * root.u; y: 36 * root.u; text: CardsPg.detail-title; color: white; font-size: 36 * root.u; font-weight: 700; }
+        Rectangle { x: 0; y: 92 * root.u; width: parent.width; height: 1 * root.u; background: K.hair; }
+        for l[i] in CardsPg.detail: Text {
+            x: 40 * root.u; y: (114 + i * 46) * root.u; width: parent.width - 80 * root.u;
+            text: l; color: K.t1; font-size: 22 * root.u; overflow: elide;
+        }
+        if CardsPg.note != "": Callout {
+            x: 40 * root.u; y: (114 + CardsPg.detail.length * 46 + 14) * root.u; width: parent.width - 80 * root.u;
+            u: root.u; text: CardsPg.note; warn: CardsPg.note-warn;
+        }
+        if CardsPg.action != "": KeyHint { u: root.u; x: 40 * root.u; y: parent.height - 72 * root.u; width: parent.width - 80 * root.u; height: 32 * root.u; key: "OK"; does: CardsPg.action; }
+    }
+}

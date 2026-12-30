@@ -1,0 +1,66 @@
+// Idle states over everything (old Home peek / ambient / sleep timer): 1 peek = the wallpaper alone after 30 s,
+// 2 ambient = big clock and date after 15 min, 3 asleep = black after the sleep timer. The first key only wakes.
+import { K, L, KeyHint } from "kit.slint";
+
+export global IdlePg {
+    in property <int> level;
+    in property <string> date;
+    /// The rest shuffle (pages/idle.rs): two slots cross-fade, `show-b` picks the front one. Empty slots are not drawn;
+    /// opacity is the only thing that moves, so between cross-fades nothing redraws.
+    in property <image> art-a;
+    in property <image> art-b;
+    in property <string> cap-a;
+    in property <string> cap-b;
+    in property <bool> show-b;
+}
+
+component Caption inherits HorizontalLayout {
+    in property <length> u;
+    in property <string> text;
+    x: 120 * root.u; y: 146 * root.u; height: 32 * root.u; spacing: 16 * root.u; alignment: start;
+    Text { text: root.text; vertical-alignment: center; color: #E4E4E4cc; font-size: 21 * root.u; font-weight: 600; letter-spacing: 2.2 * root.u; }
+    if root.text != "": VerticalLayout { alignment: center;
+        Rectangle { width: 7 * root.u; height: 7 * root.u; border-radius: 3.5 * root.u; background: K.accent; } }
+    if root.text != "": KeyHint { u: root.u; key: "OK"; does: "play"; }
+}
+
+export component AmbientView inherits Rectangle {
+    in property <length> u;
+    in property <string> clock;
+    in property <image> wallpaper;
+    /// the focused title's art: what the peek shows when there is no wallpaper
+    in property <image> backdrop;
+    opacity: IdlePg.level > 0 ? 1 : 0;
+    visible: self.opacity > 0.005;
+    animate opacity { duration: IdlePg.level > 0 ? 900ms : 200ms; easing: ease-in-out; }
+    background: K.window;
+    if root.wallpaper.width == 0: Image { width: 100%; height: 100%; source: root.backdrop; image-fit: cover; }
+    Image { width: 100%; height: 100%; source: root.wallpaper; image-fit: cover; }
+    sa := Image { width: 100%; height: 100%; source: IdlePg.art-a; image-fit: cover; visible: self.source.width > 0;
+        opacity: IdlePg.show-b ? 0 : 1; animate opacity { duration: 2400ms; easing: ease-in-out; } }
+    sb := Image { width: 100%; height: 100%; source: IdlePg.art-b; image-fit: cover; visible: self.source.width > 0;
+        opacity: IdlePg.show-b ? 1 : 0; animate opacity { duration: 2400ms; easing: ease-in-out; } }
+    Rectangle {
+        opacity: IdlePg.level == 2 ? 1 : 0;
+        animate opacity { duration: 900ms; easing: ease-in-out; }
+        // the user: "super dimmed, like a lot": the art is only a faint glow under the clock
+        background: @radial-gradient(circle, #000000e0 0%, #000000f5 100%);
+        Text { x: 0; y: (L.h / 2 - 210) * root.u; width: 100%; horizontal-alignment: center; text: root.clock; color: #ffffff59; font-size: 200 * root.u; font-weight: 600; letter-spacing: -6 * root.u; }
+        Text { x: 0; y: (L.h / 2 + 60) * root.u; width: 100%; horizontal-alignment: center; text: IdlePg.date; color: #ffffff38; font-size: 44 * root.u; font-weight: 500; }
+    }
+    // the title, small and quiet in the home's eyebrow style, then a lit star and "OK to play"; over a soft floor so it
+    // reads on bright art, and above the clock's scrim so it stays readable while asleep
+    Rectangle {
+        y: parent.height - 240 * root.u; height: 240 * root.u; visible: sa.visible || sb.visible;
+        opacity: IdlePg.level == 2 ? 0.3 : 1; animate opacity { duration: 900ms; easing: ease-in-out; }
+        background: @linear-gradient(180deg, #00000000 0%, #0000008c 100%);
+        Caption { u: root.u; text: IdlePg.cap-a; opacity: sa.opacity; visible: sa.visible; }
+        Caption { u: root.u; text: IdlePg.cap-b; opacity: sb.opacity; visible: sb.visible; }
+    }
+    Rectangle {
+        opacity: IdlePg.level == 3 ? 1 : 0;
+        animate opacity { duration: 900ms; easing: ease-in-out; }
+        background: black;
+        Text { x: 0; y: (L.h - 120) * root.u; width: 100%; horizontal-alignment: center; text: "Sleep timer ended  ·  press any key"; color: #ffffff30; font-size: 22 * root.u; }
+    }
+}

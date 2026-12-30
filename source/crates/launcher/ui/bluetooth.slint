@@ -1,0 +1,96 @@
+// Settings > Bluetooth: the paired devices, Find new devices and what it found, in the Settings cards' glass; the
+// focused row's details on the right like the Settings grid. Driven by src/pages/bt.rs through BtPg.
+import { K, L, PageHead, Popover, KeyHint, Callout, Lit } from "kit.slint";
+
+/// One list row. `head` = a section label above it; `y` = its top in the list (canvas units); `forget` = it has a
+/// Forget button (paired); `on` = connected; `busy` = waiting on the device.
+export struct BRow { title: string, sub: string, icon: string, head: string, y: float, forget: bool, on: bool, busy: bool }
+
+export global BtPg {
+    in property <bool> open;
+    in property <[BRow]> rows;
+    in property <int> focus;
+    in property <bool> forget;
+    in property <bool> armed;
+    in property <float> scroll;
+    in property <string> detail-title;
+    in property <[string]> detail;
+    in property <string> action;
+    in property <string> note;
+    in property <bool> note-warn;
+}
+
+export component BluetoothView inherits Rectangle {
+    in property <length> u;
+    in property <string> clock;
+    opacity: BtPg.open ? 1 : 0;
+    visible: self.opacity > 0.005;
+    animate opacity { duration: K.move; easing: K.ease; }
+    background: K.bg;
+
+    PageHead { u: root.u; title: "Bluetooth"; keys: [{ key: "OK", does: "pair, connect or disconnect" }, { key: "Right", does: "Forget" }, { key: "Back", does: "Settings" }]; clock: root.clock; }
+
+    // the list: as wide as the three Settings cards, rows like their glass
+    Rectangle {
+        x: 120 * root.u; y: 190 * root.u; width: (L.tall ? L.w - 240 : 936) * root.u; height: 796 * root.u; clip: true;
+        for r[i] in BtPg.rows: Rectangle {
+            property <bool> f: i == BtPg.focus;
+            property <bool> main: self.f && !BtPg.forget;
+            x: 0; y: (r.y - BtPg.scroll + 10) * root.u; width: parent.width; height: 88 * root.u;
+            animate y { duration: K.move; easing: K.ease; }
+            if r.head != "": Text {
+                x: 6 * root.u; y: -40 * root.u; text: r.head; color: K.t2; font-size: 21 * root.u; font-weight: 600;
+            }
+            Rectangle {
+                x: 0; width: r.forget ? parent.width - 196 * root.u : parent.width; border-radius: 14 * root.u;
+                background: main ? K.pick : K.glass; border-width: (main ? 3 : 1) * root.u; border-color: main ? K.purple : K.rim;
+                animate background { duration: 150ms; easing: K.ease; }
+                if main: Lit { u: root.u; radius: 14 * root.u; }
+                Path {
+                    x: 26 * root.u; y: 22 * root.u; width: 44 * root.u; height: 44 * root.u; viewbox-width: 24; viewbox-height: 24;
+                    commands: r.icon; stroke: main ? K.purple.mix(white, 0.6) : white; stroke-width: 3 * root.u; fill: transparent;
+                }
+                Text {
+                    x: 96 * root.u; y: 12 * root.u; width: parent.width - (r.on ? 150 : 120) * root.u;
+                    text: r.title; color: white; font-size: 26 * root.u; font-weight: 700; overflow: elide;
+                }
+                Text {
+                    x: 96 * root.u; y: 48 * root.u; width: parent.width - 120 * root.u;
+                    text: r.sub; color: main ? K.t1 : r.busy ? K.accent : K.t2; font-size: 19 * root.u; overflow: elide;
+                }
+                if r.on: Rectangle {
+                    x: parent.width - 42 * root.u; y: (parent.height - self.height) / 2; width: 16 * root.u; height: self.width; border-radius: self.width / 2;
+                    background: #3BD17A;
+                }
+            }
+            if r.forget: Rectangle {
+                property <bool> ff: f && BtPg.forget;
+                x: parent.width - 180 * root.u; width: 180 * root.u; border-radius: 14 * root.u;
+                background: ff ? (BtPg.armed ? K.red : K.pick) : K.glass; border-width: (ff && !BtPg.armed ? 3 : 1) * root.u; border-color: ff && !BtPg.armed ? K.purple : K.rim;
+                animate background { duration: 150ms; easing: K.ease; }
+                Text {
+                    text: ff && BtPg.armed ? "Sure?" : "Forget"; color: ff ? white : K.t2;
+                    font-size: 22 * root.u; font-weight: 600;
+                }
+            }
+        }
+    }
+
+    // the focused row's details, like the Settings grid's panel
+    Popover {
+        u: root.u;
+        x: (L.tall ? 120 : 1120) * root.u; y: (L.tall ? 1030 : 200) * root.u;
+        width: (L.tall ? L.w - 240 : L.w - 1240) * root.u; height: min(L.tall ? L.h - 1110 : 786 + L.dy, max(360, 114 + BtPg.detail.length * 46 + (BtPg.note != "" ? 100 : 0) + (BtPg.action != "" ? 110 : 30))) * root.u; // ends under its content 
+        Text { x: 40 * root.u; y: 36 * root.u; width: parent.width - 80 * root.u; text: BtPg.detail-title; color: white; font-size: 36 * root.u; font-weight: 700; overflow: elide; }
+        Rectangle { x: 0; y: 92 * root.u; width: parent.width; height: 1 * root.u; background: K.hair; }
+        for l[i] in BtPg.detail: Text {
+            x: 40 * root.u; y: (114 + i * 46) * root.u; width: parent.width - 80 * root.u;
+            text: l; color: K.t1; font-size: 22 * root.u; overflow: elide;
+        }
+        if BtPg.note != "": Callout {
+            x: 40 * root.u; y: (114 + BtPg.detail.length * 46 + 14) * root.u; width: parent.width - 80 * root.u;
+            u: root.u; text: BtPg.note; warn: BtPg.note-warn;
+        }
+        if BtPg.action != "": KeyHint { u: root.u; x: 40 * root.u; y: parent.height - 72 * root.u; width: parent.width - 80 * root.u; height: 32 * root.u; key: "OK"; does: BtPg.action; }
+    }
+}

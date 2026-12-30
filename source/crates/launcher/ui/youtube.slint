@@ -1,0 +1,263 @@
+// YouTube inside the launcher (the PC; the TVs hand YouTube to SmartTube): tabs on top, rows of wide video cards under them,
+// the remote keyboard on the Search tab. Everything is reached with the arrows, OK and Back. Driven by src/pages/youtube.rs.
+import { K, L, Pill, Chip, Hints, Ring, Popover, KeyHint } from "kit.slint";
+import { VoicePg } from "voice.slint";
+
+export struct YCard { title: string, by: string, sub: string, round: bool, mark: string, thumb: image, badge: string, live: bool, progress: float }
+export struct YList { title: string, items: [YCard] }
+
+export global YtPg {
+    in property <bool> open;
+    in property <[string]> tabs;
+    in property <int> tab;
+    /// YouTube wants a pause: the line under the tabs, with "Try again" ("" = none)
+    in property <string> note;
+    /// the focus: 0 = the tabs, 1 = the rows, 2 = the keyboard, 3 = the chips, 4 = Try again
+    in property <int> zone;
+    in property <[YList]> rows;
+    in property <int> row;
+    in property <int> col;
+    /// where each row stands (its card with the focus, or the one that had it)
+    in property <[int]> cols;
+    /// goes up when the rows are another page's: they are put up new, without sliding from the old places
+    in property <int> turn;
+    /// the Search tab (its keyboard is up, letters are typed into it)
+    in property <bool> typing;
+    in property <string> query;
+    in property <[string]> keys;
+    in property <int> key;
+    in property <string> chips-title;
+    in property <[string]> chips;
+    in property <int> chip;
+    in property <string> status;
+    in property <string> account;
+    /// an opened channel or playlist: its name, in place of the tabs; a channel's picture, subscribers, and whether it is followed
+    in property <bool> opened;
+    in property <string> head;
+    in property <string> head-sub;
+    in property <string> follow;
+    in property <image> face;
+    // OK held on a card
+    in property <bool> menu;
+    in property <string> menu-title;
+    in property <[string]> menu-items;
+    in property <int> menu-at;
+    // linking the account: the code to type on the phone
+    in property <bool> link;
+    in property <string> link-code;
+    in property <string> link-page;
+    in property <string> link-note;
+    in property <image> link-qr;
+}
+
+component VideoCard inherits Rectangle {
+    in property <length> u;
+    in property <YCard> c;
+    in property <bool> focused;
+    in property <length> pic: 234 * root.u;
+    Rectangle {
+        y: 0; height: root.pic; border-radius: 14 * root.u; background: K.s2;
+        Rectangle {
+            border-radius: parent.border-radius; clip: true;
+            if !root.c.round: Image { width: 100%; height: 100%; image-fit: cover; source: root.c.thumb; }
+            // a channel: its round picture
+            if root.c.round: Rectangle { width: parent.height * 0.8; height: self.width; border-radius: self.width / 2; clip: true; background: K.l3;
+                if root.c.thumb.width == 0: Text { text: root.c.mark; color: K.t2; font-size: 76 * root.u; font-weight: 600; }
+                Image { width: 100%; height: 100%; image-fit: cover; source: root.c.thumb; } }
+            if root.c.progress > 0: Rectangle {
+                x: 0; y: parent.height - 6 * root.u; height: 6 * root.u; background: #ffffff40;
+                Rectangle { x: 0; width: parent.width * min(1, root.c.progress); background: K.red; }
+            }
+        }
+        if root.c.badge != "": Rectangle {
+            x: parent.width - self.width - 10 * root.u; y: parent.height - self.height - 14 * root.u;
+            width: b.preferred-width + 16 * root.u; height: 30 * root.u; border-radius: 7 * root.u;
+            background: root.c.live ? K.red : #000000d0;
+            b := Text { text: root.c.badge; color: white; font-size: 18 * root.u; font-weight: 700; }
+        }
+        Ring { u: root.u; on: root.focused ? 1 : 0; radius: 14 * root.u; }
+    }
+    // still being read
+    if root.c.title == "": Rectangle { x: 0; y: root.pic + 20 * root.u; width: parent.width * 0.86; height: 20 * root.u; border-radius: 6 * root.u; background: K.s2; }
+    if root.c.title == "": Rectangle { x: 0; y: root.pic + 54 * root.u; width: parent.width * 0.5; height: 16 * root.u; border-radius: 6 * root.u; background: K.s2; }
+    // two lines: 58, up to 70 with letters of another font (Hangul, kana); held to 62 those lost their first line
+    title := Text {
+        x: 0; width: parent.width; y: root.pic + 16 * root.u; height: self.preferred-height > 72 * root.u ? 62 * root.u : self.preferred-height; text: root.c.title; color: root.focused ? white : K.t1;
+        font-size: 24 * root.u; font-weight: 600; wrap: word-wrap; overflow: elide; vertical-alignment: top;
+    }
+    // right under the title, one line or two
+    property <length> foot: title.y + title.height + 6 * root.u;
+    Text { x: 0; width: parent.width; y: root.foot; height: 28 * root.u; text: root.c.by; color: root.focused ? K.t1 : K.t2; font-size: 21 * root.u; overflow: elide; vertical-alignment: top; }
+    Text { x: 0; width: parent.width; y: root.foot + (root.c.by == "" ? 0 : 28 * root.u); height: 28 * root.u; text: root.c.sub; color: root.focused ? K.t1 : K.t2; font-size: 21 * root.u; overflow: elide; vertical-alignment: top; }
+}
+
+component VideoRow inherits Rectangle {
+    in property <length> u;
+    in property <YList> data;
+    in property <int> at;
+    in property <bool> active;
+    in property <float> left: 120;
+    in property <float> card-w: 416;
+    property <float> pitch: root.card-w + 28;
+    // whole cards only: the focus moves to the last one that fits, then the row slides under it
+    property <int> fit: max(1, floor((L.w - 60 - root.left) / root.pitch));
+    property <int> first: max(0, root.at - root.fit + 1);
+    property <length> scroll: root.first * root.pitch * root.u;
+    animate scroll { duration: K.move; easing: K.ease; }
+    // only the cards on screen and one on each side exist, however long the row: card i lives in element i % n
+    property <int> n: root.fit + 3;
+    property <int> lo: max(0, root.first - 1);
+    in property <bool> tight;
+    Text { x: root.left * root.u; y: 0; width: (L.w - root.left - 120) * root.u; overflow: elide; text: root.data.title; color: root.active ? white : K.t2; font-size: 28 * root.u; font-weight: 600; }
+    for k in root.n: VideoCard {
+        property <int> due: root.lo + mod(k - mod(root.lo, root.n) + root.n, root.n);
+        // set, not bound: an element that keeps its card keeps its shaped text and its picture on the graphics card
+        property <int> i;
+        init => { self.i = self.due; }
+        changed due => { self.i = self.due; }
+        x: (root.left + self.i * root.pitch) * root.u - root.scroll; y: 52 * root.u;
+        width: root.card-w * root.u; height: (root.card-w * 0.5625 + 146) * root.u;
+        pic: root.card-w * 0.5625 * root.u;
+        // `tight`: the keyboard is on the left, nothing slides under it
+        visible: self.i < root.data.items.length && self.x < L.w * root.u && (root.tight ? self.i >= root.first : self.x > (root.left - root.pitch + 4) * root.u);
+        u: root.u; c: root.data.items[self.i]; focused: root.active && self.i == root.at;
+    }
+}
+
+component VideoRows inherits Rectangle {
+    in property <length> u;
+    in property <float> card;
+    in property <float> pitch;
+    in property <int> fit;
+    property <int> from: max(0, min(YtPg.row, YtPg.rows.length - root.fit));
+    property <int> n: root.fit + 3;
+    property <int> lo: max(0, root.from - 1);
+    property <length> scroll: root.from * root.pitch * root.u;
+    animate scroll { duration: K.move; easing: K.ease; }
+    clip: true;
+    for k in root.n: VideoRow {
+        property <int> due: root.lo + mod(k - mod(root.lo, root.n) + root.n, root.n);
+        // set, not bound: an element that keeps its card keeps its shaped text and its picture on the graphics card
+        property <int> i;
+        init => { self.i = self.due; }
+        changed due => { self.i = self.due; }
+        x: 0; y: (20 + self.i * root.pitch) * root.u - root.scroll; width: parent.width; height: root.pitch * root.u;
+        visible: self.i < YtPg.rows.length && self.y > -(root.pitch - 24) * root.u && self.y < parent.height;
+        u: root.u; data: YtPg.rows[self.i]; left: YtPg.typing ? 660 : 120; tight: YtPg.typing; card-w: root.card;
+        at: YtPg.cols[self.i]; active: YtPg.zone == 1 && self.i == YtPg.row;
+    }
+}
+
+export component YoutubeView inherits Rectangle {
+    in property <length> u;
+    opacity: YtPg.open ? 1 : 0;
+    visible: self.opacity > 0.005;
+    animate opacity { duration: K.move; easing: K.ease; }
+    background: K.window;
+
+    // ---- the tabs
+    Rectangle {
+        x: 120 * root.u; y: 58 * root.u; width: 52 * root.u; height: 37 * root.u; border-radius: 11 * root.u; background: K.red;
+        Path { width: 16 * root.u; height: 18 * root.u; viewbox-width: 16; viewbox-height: 18; commands: "M0 0 L16 9 L0 18 Z"; fill: white; }
+    }
+    if YtPg.opened: HorizontalLayout {
+        x: 204 * root.u; y: 44 * root.u; height: 64 * root.u; spacing: 22 * root.u; alignment: start;
+        if YtPg.face.width > 0: Rectangle { width: 64 * root.u; border-radius: 32 * root.u; clip: true; Image { width: 100%; height: 100%; image-fit: cover; source: YtPg.face; } }
+        name := Text { max-width: (YtPg.follow == "" ? L.w - 560 : L.w - 1120) * root.u; text: YtPg.head; color: white; font-size: 38 * root.u; font-weight: 700; overflow: elide; vertical-alignment: center; }
+        if YtPg.head-sub != "": Text { text: YtPg.head-sub; color: K.t2; font-size: 23 * root.u; vertical-alignment: center; }
+        if YtPg.follow != "": VerticalLayout { padding-top: 4 * root.u; alignment: start; Pill { u: root.u; text: YtPg.follow; focused: YtPg.zone == 0; current: YtPg.follow == "Following"; } }
+    }
+    if !YtPg.opened: HorizontalLayout {
+        x: 204 * root.u; y: 48 * root.u; height: 56 * root.u; spacing: 12 * root.u; alignment: start;
+        for t[i] in YtPg.tabs: Pill { u: root.u; text: t; focused: YtPg.zone == 0 && i == YtPg.tab; current: i == YtPg.tab; }
+    }
+    if !YtPg.opened: Text { x: (L.w - 120) * root.u - self.width; y: 62 * root.u; text: YtPg.account; color: K.t2; font-size: 22 * root.u; font-weight: 500; }
+
+    if YtPg.zone == 1 && YtPg.rows.length > 0: KeyHint { x: (L.w - 120) * root.u - self.width; y: (YtPg.account == "" || YtPg.opened ? 60 : 100) * root.u; width: self.preferred-width; height: 32 * root.u; u: root.u; key: "Hold OK"; does: "more"; }
+
+    // everything under the line of a pause moves down
+    property <float> dy: YtPg.note == "" ? 0 : 76;
+    if YtPg.note != "": HorizontalLayout {
+        x: 122 * root.u; y: 132 * root.u; height: 56 * root.u; spacing: 28 * root.u; alignment: start;
+        Text { text: YtPg.note; color: K.t1; font-size: 25 * root.u; vertical-alignment: center; }
+        Pill { u: root.u; text: "Try again"; focused: YtPg.zone == 4; }
+    }
+
+    if YtPg.status != "": Text {
+        x: (YtPg.typing ? 660 : 122) * root.u; y: ((YtPg.typing ? 374 : 190) + root.dy) * root.u; width: (L.w - (YtPg.typing ? 780 : 242)) * root.u;
+        text: YtPg.status; color: K.t2; font-size: 26 * root.u; wrap: word-wrap;
+    }
+
+    // ---- the rows (right of the keyboard on the Search tab)
+    property <float> top: (YtPg.typing ? 366 : 166) + root.dy;
+    property <float> card: YtPg.typing ? 384 : 416;
+    property <float> pitch: root.card * 0.5625 + 202;
+    property <int> n: max(1, floor((L.h - root.top) / root.pitch));
+    if mod(YtPg.turn, 2) == 0: VideoRows { x: 0; y: (root.top - 20) * root.u; width: parent.width; height: parent.height - self.y; u: root.u; card: root.card; pitch: root.pitch; fit: root.n; }
+    if mod(YtPg.turn, 2) == 1: VideoRows { x: 0; y: (root.top - 20) * root.u; width: parent.width; height: parent.height - self.y; u: root.u; card: root.card; pitch: root.pitch; fit: root.n; }
+
+    // ---- the Search tab: the keyboard, the words, suggestions
+    if YtPg.typing: Rectangle {
+        for k[i] in YtPg.keys: Rectangle {
+            property <bool> wide: i >= 36;
+            property <bool> speak: i == 39;
+            property <int> r: speak ? 7 : wide ? 6 : floor(i / 6);
+            property <int> c: speak ? 0 : wide ? (i - 36) * 2 : mod(i, 6);
+            property <bool> f: YtPg.zone == 2 && i == YtPg.key;
+            x: (120 + c * 82) * root.u; y: (166 + root.dy + r * 82) * root.u;
+            width: ((speak ? 6 : wide ? 2 : 1) * 82 - 12) * root.u; height: 70 * root.u; border-radius: 14 * root.u;
+            background: f ? K.purple : K.l2; border-width: f ? 0 : 1 * root.u; border-color: K.hair;
+            animate background { duration: 120ms; }
+            Text { text: k; color: f ? K.ink : K.t1; font-size: (wide ? 21 : 30) * root.u; font-weight: 600; }
+        }
+        Rectangle {
+            x: 660 * root.u; y: (166 + root.dy) * root.u; width: (L.w - 780) * root.u; height: 80 * root.u; border-radius: 18 * root.u;
+            background: K.l2; border-width: (YtPg.zone == 2 ? 2 : 1) * root.u; border-color: YtPg.zone == 2 ? K.purple : K.pop-edge;
+            q := Text {
+                x: 30 * root.u; width: min(self.preferred-width, parent.width - 60 * root.u);
+                text: YtPg.query == "" ? (VoicePg.available ? "Say or type what to watch" : "Type what to watch") : YtPg.query;
+                color: YtPg.query == "" ? K.t3 : white; font-size: 34 * root.u; font-weight: 600; overflow: elide;
+            }
+        }
+        HorizontalLayout {
+            x: 660 * root.u; y: (270 + root.dy) * root.u; height: 56 * root.u; width: (L.w - 720) * root.u; spacing: 12 * root.u; alignment: start;
+            for c[i] in YtPg.chips: Chip { u: root.u; text: c; focused: YtPg.zone == 3 && i == YtPg.chip; }
+        }
+    }
+
+    // ---- OK held on a card
+    if YtPg.menu: Rectangle {
+        background: #000000a0;
+        Popover {
+            u: root.u; width: 720 * root.u; height: (152 + YtPg.menu-items.length * 76) * root.u; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            Text { x: 44 * root.u; y: 34 * root.u; width: parent.width - 88 * root.u; height: 72 * root.u; text: YtPg.menu-title; color: white; font-size: 28 * root.u; font-weight: 700; wrap: word-wrap; overflow: elide; vertical-alignment: center; }
+            for m[i] in YtPg.menu-items: Rectangle {
+                property <bool> f: i == YtPg.menu-at;
+                x: 28 * root.u; y: (124 + i * 76) * root.u; width: parent.width - 56 * root.u; height: 66 * root.u; border-radius: 14 * root.u;
+                background: f ? K.purple : transparent;
+                animate background { duration: 120ms; }
+                Text { x: 24 * root.u; text: m; color: f ? K.ink : K.t1; font-size: 27 * root.u; font-weight: f ? 600 : 500; }
+            }
+        }
+    }
+
+    // ---- linking the account
+    if YtPg.link: Rectangle {
+        background: #000000c0;
+        Popover {
+            u: root.u; width: 980 * root.u; height: 440 * root.u; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            Rectangle {
+                x: 50 * root.u; y: 70 * root.u; width: 300 * root.u; height: 300 * root.u; border-radius: 18 * root.u; background: white;
+                Image { width: 260 * root.u; height: 260 * root.u; source: YtPg.link-qr; image-rendering: pixelated; }
+            }
+            VerticalLayout {
+                x: 400 * root.u; y: 66 * root.u; width: 530 * root.u; height: 310 * root.u; spacing: 14 * root.u; alignment: start;
+                Text { text: "Link your YouTube account"; color: white; font-size: 36 * root.u; font-weight: 700; }
+                Text { text: YtPg.link-page == "" ? YtPg.link-note : "On your phone, scan the code or go to " + YtPg.link-page + " and type:"; color: K.t2; font-size: 23 * root.u; wrap: word-wrap; }
+                Text { text: YtPg.link-code; color: white; font-size: 58 * root.u; font-weight: 700; letter-spacing: 3 * root.u; }
+                if YtPg.link-page != "": Text { text: YtPg.link-note; color: K.t3; font-size: 21 * root.u; wrap: word-wrap; }
+                KeyHint { u: root.u; key: "Back"; does: "not now"; }
+            }
+        }
+    }
+}

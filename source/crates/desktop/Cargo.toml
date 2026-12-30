@@ -1,0 +1,58 @@
+# Looney TV for Windows (docs/DESKTOP.md): the X96 launcher (crates/launcher) full screen on a PC, its titles played by
+# our resolver (crates/resolve) in mpv under the box's own OSD (src/player.rs), sites in an ad-blocked
+# WebView2. Its own workspace (own Cargo.lock / target), so the box's Android build never sees these dependencies.
+[package]
+name = "desktop"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "LooneyTV"
+path = "src/main.rs"
+
+[workspace]
+
+# for QA copies only (svcsync.rs): never in the installed build
+[features]
+qa = ["launcher/qa"]
+
+[dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
+launcher = { path = "../launcher" }
+ltv-core = { path = "../core" }
+store = { path = "../store" }
+resolve = { path = "../resolve" }
+slint = { version = "1.18", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "unstable-winit-030"] }
+serde_json = "1"
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+base64 = "0.22"
+flate2 = "1"
+url = "2"
+ureq = "2"
+cpal = "0.15"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Pipes", "Win32_System_Console", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_Devices_HumanInterfaceDevice", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Accessibility", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_System_SystemInformation"] }
+wry = "0.53"
+tao = "0.34"
+gilrs = "0.11"
+getrandom = "0.3"
+psl = "2"
+webview2-com = "0.38"
+windows-core = "0.61"
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Variant", "Win32_System_Ole", "Win32_UI_Accessibility", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_UI_Shell"] }
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
+
+[profile.release]
+opt-level = 3
+# names and lines in a panic's backtrace (the .pdb goes beside the exe)
+debug = "line-tables-only"
+
+# i-slint-renderer-femtovg 1.18.1 from crates.io with one change: layer textures are used again (images.rs `layer`,
+# itemrenderer.rs `create_layer_target`). A new version of slint needs the change carried over or dropped.
+[patch.crates-io]
+i-slint-renderer-femtovg = { path = "vendor/i-slint-renderer-femtovg" }
