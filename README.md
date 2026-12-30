@@ -25,9 +25,11 @@ On a PC: download **Looney-TV-Windows.zip**, extract it, and double-click **Inst
 **Buying something for the TV?** Read [What to buy](docs/what-to-buy.md) first. Amazon's newest low-cost Fire Sticks can't run
 Looney TV, and some X96 boxes have been sold with malware on them.
 
+<img src="docs/images/numbers.png" alt="287 live channels, 9 free services, 8 paid services, 0 Looney TV accounts" width="100%">
+
 ## Contents
 
-[Take a look](#take-a-look) · [What happens when you press Play](#what-happens-when-you-press-play) ·
+[Take a look](#take-a-look) · [Where it plays from](#where-it-plays-from) · [What happens when you press Play](#what-happens-when-you-press-play) ·
 [What makes it different](#what-makes-it-different) · [Everything it does](#everything-it-does) · [Controls](#controls) ·
 [What it's made of](#what-its-made-of) · [Questions](#questions)
 ## Take a look
@@ -63,6 +65,12 @@ Looney TV, and some X96 boxes have been sold with malware on them.
 
 **One menu for everything.** YouTube, Anime, Shows, Movies, Streaming, 4K, Live, Sports, Search, My List and Settings.
 
+## Where it plays from
+
+<img src="docs/images/services.png" alt="Free: Pluto TV, Tubi, The Roku Channel, Plex, PBS, Kanopy, Samsung TV Plus, Twitch, YouTube. With your subscription: Netflix, Hulu, Max, Disney+, Prime Video, Paramount+, Peacock, Apple TV." width="100%">
+
+Kanopy needs a library card. Max is the service that was called HBO Max. You need your own plan for each paid service.
+
 ## What happens when you press Play
 <img src="docs/images/how-it-works.png" alt="You press Play. Looney TV opens your paid service, a free source or YouTube, then saves your place on your own device." width="100%">
 
@@ -96,7 +104,7 @@ buys anything.
 
 ## Everything it does
 
-| | |
+| Feature | What you get |
 | --- | --- |
 | **Watch** | Movies, shows, anime, YouTube, Twitch, live TV and sports |
 | **Find** | Search by typing or by voice, browse by service or genre, or open **More like this** on any title |
