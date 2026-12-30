@@ -1,5 +1,7 @@
 # Install on an X96 box
 
+**Don't have one yet?** Read [What to buy](what-to-buy.md) first. Not every model works.
+
 > **Not ready yet.** The X96 app files still have to be added to this page's downloads. The steps below are how it will
 > work once they are.
 

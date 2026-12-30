@@ -4,6 +4,7 @@
   <a href="docs/install-windows.md"><b>Install on Windows</b></a> &nbsp;·&nbsp;
   <a href="docs/install-fire-stick.md"><b>Fire Stick</b></a> &nbsp;·&nbsp;
   <a href="docs/install-x96.md"><b>X96 box</b></a> &nbsp;·&nbsp;
+  <a href="docs/what-to-buy.md"><b>What to buy</b></a> &nbsp;·&nbsp;
   <a href="docs/how-it-works.md"><b>How it works</b></a> &nbsp;·&nbsp;
   <a href="docs/help.md"><b>Help</b></a>
 </p>
@@ -21,6 +22,14 @@ ads on the web pages it opens, and keeps your watch history on your own device.
 
 On a PC: download **Looney-TV-Windows.zip**, extract it, and double-click **Install Looney TV**. That's the whole install.
 
+**Buying something for the TV?** Read [What to buy](docs/what-to-buy.md) first. Amazon's newest low-cost Fire Sticks can't run
+Looney TV, and some X96 boxes have been sold with malware on them.
+
+## Contents
+
+[Take a look](#take-a-look) · [What happens when you press Play](#what-happens-when-you-press-play) ·
+[What makes it different](#what-makes-it-different) · [Everything it does](#everything-it-does) · [Controls](#controls) ·
+[What it's made of](#what-its-made-of) · [Questions](#questions)
 ## Take a look
 
 <img src="docs/images/home.jpg" alt="The home screen: one large title in a frame of light, with a row of posters beside it" width="100%">
@@ -50,8 +59,11 @@ On a PC: download **Looney-TV-Windows.zip**, extract it, and double-click **Inst
   </tr>
 </table>
 
-## What happens when you press Play
+<img src="docs/images/sections.jpg" alt="The menu, with a round button for each section" width="100%">
 
+**One menu for everything.** YouTube, Anime, Shows, Movies, Streaming, 4K, Live, Sports, Search, My List and Settings.
+
+## What happens when you press Play
 <img src="docs/images/how-it-works.png" alt="You press Play. Looney TV opens your paid service, a free source or YouTube, then saves your place on your own device." width="100%">
 
 ## What makes it different
@@ -82,8 +94,31 @@ The services and sites you open can still see what you do there, the same as in 
 TV picks your profile and presses Play. It uses the sign-ins saved in Microsoft Edge, never reads your password, and never
 buys anything.
 
-## What it's made of
+## Everything it does
 
+| | |
+| --- | --- |
+| **Watch** | Movies, shows, anime, YouTube, Twitch, live TV and sports |
+| **Find** | Search by typing or by voice, browse by service or genre, or open **More like this** on any title |
+| **Keep going** | Continue Watching picks up where you stopped, and knows which episode is next |
+| **Save** | My List, likes, "not for me", and favorite channels |
+| **Follow** | Teams and leagues, with scores and what's on now |
+| **Personalize** | Suggestions come from what you finish, like and save, worked out on your own device |
+| **Recover** | A daily backup of your history, restored by itself if the file is ever damaged |
+
+## Controls
+
+Use a keyboard, a remote or a gamepad.
+
+| To do this | Press |
+| --- | --- |
+| Move around | Arrows |
+| Open or play | **Enter** / OK |
+| Open the quick menu, or make a channel a favorite | Hold **Enter** / OK |
+| Go back | **Esc** / Back |
+| Jump to a live channel | Type its number |
+
+## What it's made of
 | Part | What it does |
 | --- | --- |
 | [Rust](https://www.rust-lang.org) | The whole app |
@@ -95,6 +130,32 @@ buys anything.
 | [SQLite](https://sqlite.org) | Stores your progress, lists and ratings |
 | WebView2 and Microsoft Edge | Show web pages and paid services |
 | JustWatch, TMDB, AniList, TVmaze, ESPN | Posters, details, where things stream, and scores |
+
+## Questions
+
+**Does it cost anything?**
+No. You only pay for services you choose to have, such as Netflix.
+
+**Do I need Netflix or Hulu?**
+No. Free channels, free libraries and YouTube work without them.
+
+**Do I need an account?**
+Not for Looney TV. Each paid service still needs its own sign-in.
+
+**Can it see my passwords?**
+No. They stay in Microsoft Edge.
+
+**Why did I still see an ad?**
+You were on a paid service with an ad plan, or on a live channel. Looney TV doesn't change those.
+
+**Will updating erase my lists?**
+No. Your lists and progress are kept apart from the app.
+
+**Which Fire Stick should I get?**
+The Fire TV Stick 4K Max. See [What to buy](docs/what-to-buy.md) for links and the ones to avoid.
+
+**Something isn't working.**
+The [Help page](docs/help.md) covers the common problems.
 
 [**How it works, step by step**](docs/how-it-works.md) &nbsp;·&nbsp; [**Build it yourself**](docs/for-developers.md)
 
