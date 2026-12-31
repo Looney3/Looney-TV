@@ -1263,7 +1263,7 @@ impl Inner {
         app.set_hero_size(if len <= 26 { 76 } else if len <= 44 { 58 } else { 44 });
         app.set_hero_meta(if it.site && it.login { format!("Signed in  ·  {}", it.summary) } else if it.site { it.summary.clone() } else {
             // For You says why: "... · Because you love Archer and Community"
-            let why = Some(&it.reason).filter(|r| r.starts_with("Because you love ") && self.row().is_some_and(|r| r.id == "vr-top-picks"));
+            let why = Some(&it.reason).filter(|r| (r.starts_with("Because you love ") || r.starts_with(recs::NEW_GROUND)) && self.row().is_some_and(|r| r.id == "vr-top-picks"));
             let meta = if self.pc.get() { it.meta_at(&self.place(&it)) } else { it.meta() };
             why.map_or_else(|| meta.clone(), |r| format!("{meta}  ·  {}", if r.len() > 62 { r.split(" and ").next().unwrap_or(r) } else { r }))
         }.into());

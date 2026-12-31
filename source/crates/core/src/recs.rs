@@ -222,6 +222,43 @@ pub fn mmr<'a>(mut c: Vec<(&Cand<'a>, f64)>, n: usize, lambda: f64) -> Vec<&'a I
     out
 }
 
+/// The start of the kicker on a For You card picked from outside the usual taste (`stretch`).
+pub const NEW_GROUND: &str = "Something different";
+
+/// Movies and shows outside what the user usually picks, but good: half little-known, half widely seen, in turn. `usual` = the taste
+/// score from which a title counts as "their kind of thing"; `ok` keeps out what leans towards something they disliked. Good means
+/// IMDb 6.8 or more from at least 1,000 people, so without IMDb facts there are none and For You stays as it was.
+pub fn stretch<'a>(c: &[Cand<'a>], usual: f64, ok: &dyn Fn(&Item) -> bool, n: usize, seed: &str) -> Vec<Item> {
+    let pick = |lo: i64, hi: i64, why: &str| -> Vec<Item> {
+        let v = c.iter().filter(|c| c.taste < usual && (lo..hi).contains(&c.it.votes) && c.it.rating >= 6.8 && ok(c.it))
+            .map(|c| (c, c.it.quality() / 10.0 + 0.15 * c.taste.max(0.0) + 0.15 * unit(&format!("{seed}|{}", c.key)))).collect();
+        mmr(v, n, 0.6).into_iter().map(|i| Item { reason: format!("{NEW_GROUND}: {why}"), ..i.clone() }).collect()
+    };
+    let (mut gems, mut hits) = (pick(1_000, 50_000, "a hidden gem").into_iter(), pick(50_000, i64::MAX, "a crowd favorite").into_iter());
+    let mut out = vec![];
+    while out.len() < n {
+        let two = [gems.next(), hits.next()];
+        if two.iter().all(Option::is_none) { break; }
+        out.extend(two.into_iter().flatten());
+    }
+    out.truncate(n);
+    out
+}
+
+/// For You as the user asked for it (2026-12-31): about 7 cards in 10 from `new`, 3 from `sure`, a sure one first. When one side runs
+/// out the other fills in. One card per franchise.
+pub fn blend(sure: Vec<Item>, new: Vec<Item>, n: usize) -> Vec<Item> {
+    let (mut sure, mut new) = (sure.into_iter(), new.into_iter());
+    let (mut out, mut fr): (Vec<Item>, HashSet<String>) = Default::default();
+    while out.len() < n {
+        let i = if matches!(out.len() % 10, 0 | 3 | 7) { sure.next().or_else(|| new.next()) } else { new.next().or_else(|| sure.next()) };
+        let Some(i) = i else { break };
+        let f = fkey(&i.title);
+        if f.is_empty() || fr.insert(f) { out.push(i); }
+    }
+    out
+}
+
 /// The Because-you-watched seeds of one section: titles with the strongest recent positive signal (14-day half-life),
 /// one per franchise, never a disliked or hidden title. Returns (key, strongest signal kind, its time).
 pub fn seeds(sig: &[Signal], now: i64, in_section: &dyn Fn(&str) -> bool, n: usize) -> Vec<(String, Why, i64)> {
@@ -382,6 +419,7 @@ pub fn prior(r: &Row) -> f64 {
     else if id.starts_with("because-") { 0.85 }
     else if t == "romance anime" || t.contains("recent") { 0.8 }
     else if id.starts_with("rec-liked") || id == "vr-love" || id.starts_with("vr-more-") { 0.75 }
+    else if matches!(id, "vr-remember" | "vr-y2k" | "vr-long") { 0.65 }
     else if matches!(id, "vr-new" | "vr-gems" | "vr-acclaimed") { 0.6 }
     else if t.contains("childhood") { 0.1 }
     else { 0.5 }
@@ -469,6 +507,24 @@ mod tests {
         let out = mmr(c.iter().map(|c| (c, c.taste)).collect(), 4, 0.7);
         assert_eq!(out.iter().filter(|i| i.title.starts_with("Attack")).count(), 1, "one per franchise");
         assert!(out[1].title.starts_with("Romcom"));
+    }
+
+    #[test]
+    fn for_you_is_mostly_new_ground_with_sure_things_between() {
+        let film = |t: String, votes: i64, rating: f64| Item { title: t, kind: "movie".into(), votes, rating, ..Default::default() };
+        let items: Vec<Item> = (0..30).map(|n| film(format!("Gem{n}"), 5_000, 7.5)).chain((0..30).map(|n| film(format!("Hit{n}"), 400_000, 7.5)))
+            .chain([film("Usual".into(), 5_000, 9.0), film("Weak".into(), 5_000, 5.0), film("Unknown".into(), 0, 9.0), film("Avoided".into(), 5_000, 9.0)]).collect();
+        let c: Vec<Cand> = items.iter().map(|i| Cand::new(i, if i.title == "Usual" { 0.9 } else { 0.1 })).collect();
+        let new = stretch(&c, 0.5, &|i| i.title != "Avoided", 28, "d");
+        assert_eq!(new.iter().filter(|i| i.title.starts_with("Gem")).count(), 14, "half little-known, half widely seen");
+        assert!(new.iter().all(|i| !matches!(i.title.as_str(), "Usual" | "Weak" | "Unknown" | "Avoided") && i.reason.starts_with(NEW_GROUND)));
+        let titles = |v: &[Item]| v.iter().map(|i| i.title.clone()).collect::<Vec<_>>();
+        assert_eq!(titles(&new), titles(&stretch(&c, 0.5, &|i| i.title != "Avoided", 28, "d")), "the same all day");
+        let sure: Vec<Item> = (0..40).map(|n| film(format!("Sure{n}"), 0, 0.0)).collect();
+        let out = blend(sure.clone(), new, 40);
+        assert_eq!((out.len(), out.iter().filter(|i| i.title.starts_with("Sure")).count()), (40, 12), "30% sure things");
+        assert!(out[0].title.starts_with("Sure"));
+        assert_eq!(titles(&blend(sure.clone(), vec![], 40)), titles(&sure), "nothing new to offer: as it was");
     }
 
     #[test]

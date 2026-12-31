@@ -790,8 +790,11 @@ const DEEP: usize = 80;
 const LEAD: usize = 12;
 /// Generated rows fill each section up to about this many in total (the user's own rows never count against it).
 const MAX_ROWS: usize = 44;
-/// Shows and Movies: fewer, sharper rows (personal ones never count against it).
-const MAX_ROWS_MS: usize = 22;
+/// Shows and Movies (personal rows never count against it). Movies was 22 as well: "not in depth enough" (2026-12-31).
+const MAX_ROWS_SHOWS: usize = 28;
+const MAX_ROWS_MOVIES: usize = 48;
+/// Cards in a Movies row.
+const DEEP_MOVIES: usize = 120;
 
 /// Taste themes: (id, title, genres (any), summary words (any word starting with), only anime / only not anime).
 type Theme = (&'static str, &'static str, &'static [&'static str], &'static [&'static str], u8);
@@ -814,6 +817,35 @@ const THEMES: &[Theme] = &[
     ("vampire", "Vampires & monsters", &[], &["vampire", "monster", "demon", "zombie", "ghost"], 0), ("magic", "Magic & wizards", &[], &["magic", "wizard", "witch", "sorcer"], 0),
     ("school", "School life", &[], &["school", "classmate", "academy"], 1), ("cooking", "Food & cooking", &[], &["cook", "chef", "restaurant", "food"], 0),
 ];
+
+fn has(i: &Item, g: &str) -> bool { i.genres.iter().any(|x| x == g) }
+
+/// Narrower shelves than one genre: (id, title, subtitle, on Shows too, what belongs).
+type Shelf = (&'static str, &'static str, &'static str, bool, fn(&Item) -> bool);
+const SHELVES: &[Shelf] = &[
+    ("guess", "Keeps you guessing", "Mysteries with a twist in them", true, |i| has(i, "mystery") && (has(i, "thriller") || has(i, "crime") || has(i, "sci-fi")) && !has(i, "family")),
+    ("romcom", "Romantic comedies", "Fall in love, laugh about it", true, |i| has(i, "romance") && has(i, "comedy")),
+    ("weepie", "Love stories", "Romance that means it", true, |i| has(i, "romance") && has(i, "drama") && !has(i, "comedy")),
+    ("dark", "Dark comedies", "Funny in a wrong way", true, |i| has(i, "comedy") && (has(i, "crime") || has(i, "thriller")) && !has(i, "family")),
+    ("scaryfun", "Scary but funny", "Horror that knows it", false, |i| has(i, "horror") && has(i, "comedy") && !has(i, "family")),
+    ("scifihorror", "Sci-fi horror", "Something is out there", false, |i| has(i, "horror") && has(i, "sci-fi")),
+    ("actioncomedy", "Action comedies", "Explosions and one-liners", false, |i| has(i, "action") && has(i, "comedy") && !has(i, "animation")),
+    ("crimethriller", "Crime thrillers", "Cops, crooks and bad decisions", true, |i| has(i, "crime") && has(i, "thriller")),
+    ("quest", "Big adventures", "Quests, lost worlds and long roads", false, |i| has(i, "adventure") && (has(i, "fantasy") || has(i, "sci-fi"))),
+    ("kids", "Kids' movies", "Animated and good for everyone", false, |i| has(i, "family") && has(i, "animation")),
+    ("familylive", "Family movie night", "For everyone on the couch", false, |i| has(i, "family") && !has(i, "animation")),
+    ("epic", "Long and worth it", "Two and a half hours or more", false, |i| i.runtime >= 150 && !has(i, "documentary")),
+];
+
+/// "90s horror", "2000s comedies": (genre, what a row of it is called).
+const MIX: &[(&str, &str)] = &[("action", "action"), ("comedy", "comedies"), ("horror", "horror"), ("thriller", "thrillers"), ("sci-fi", "sci-fi"), ("romance", "romance"),
+    ("family", "family movies"), ("crime", "crime"), ("adventure", "adventures"), ("drama", "dramas"), ("fantasy", "fantasy"), ("animation", "animation")];
+const DECADES: &[(i32, i32, &str)] = &[(1980, 1989, "80s"), (1990, 1999, "90s"), (2000, 2009, "2000s"), (2010, 2019, "2010s"), (2020, 2029, "2020s")];
+
+/// "You forgot about these": a film much talked about in its day and at least this old...
+const FORGOT_YEARS: i32 = 8;
+const FORGOT_VOTES: i64 = 100_000;
+const ROMANCE_LONG: &str = "vr-romance-long";
 
 /// Summary words of the Occult row (old rowvariety.OCCULT). Matched as whole-word starts of the lowercased ASCII text.
 const OCCULT: &[&str] = &["occult", "exorcis", "possess", "demonic", "demon", "curse", "ritual", "witchcraft", "satan", "cult", "paranormal", "supernatural",
@@ -1127,7 +1159,12 @@ pub fn load(path: &Path) -> Result<Home> {
 /// "Show new titles every time": a build's own seed (`spin`, 0 = the day's) and the titles the last builds led their
 /// discovery rows with (`seen`, normalised titles). Those sink behind fresh ones; nothing leaves a row.
 #[derive(Default)]
-pub struct Rot { pub spin: u64, pub seen: HashSet<String> }
+pub struct Rot { pub spin: u64, pub seen: HashSet<String>,
+    /// Evening or night (movies lead Streaming) or daytime (shows do): a lean, nothing is left out. None = the order as it was.
+    pub night: Option<bool> }
+
+/// "Movies at night, shows during the day" (2026-12-31).
+pub fn is_night(hour: u32) -> bool { !(5..18).contains(&hour) }
 
 /// Rows that show something new on every build: discovery, genre / mood / decade, alt, the apps' merged rows and the
 /// services' own. Continue Watching, My List, For You, Because, New episodes and the user's own rows stay put.
@@ -1143,7 +1180,8 @@ pub fn load_rotated(path: &Path) -> Result<Home> {
     let f = path.with_file_name("rows-seen.json");
     let hist: Vec<Vec<String>> = std::fs::read_to_string(&f).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     let spin = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_millis() as u64);
-    let rot = Rot { spin, seen: hist.iter().flatten().cloned().collect() };
+    let hour = chrono::Timelike::hour(&chrono::Local::now());
+    let rot = Rot { spin, night: Some(is_night(hour)), seen: hist.iter().flatten().cloned().collect() };
     let home = load_with(path, chrono::Local::now().date_naive(), &rot)?;
     let mut keep: Vec<Vec<String>> = hist.into_iter().rev().take(1).rev().collect();
     keep.push(home.leads.clone());
@@ -1531,6 +1569,13 @@ pub fn load_with(path: &Path, today: chrono::NaiveDate, rot: &Rot) -> Result<Hom
     let stats = recs::Stats::load(&db);
 
     let year_now = today.year();
+    // finished or liked, and not touched since FORGOT_YEARS (the services' histories go back that far; sorted: one order every load)
+    let long_ago: Vec<&str> = {
+        let mut last: std::collections::BTreeMap<&str, i64> = Default::default();
+        for x in sig_ms.iter().filter(|x| !matches!(x.why, Why::Picked | Why::Popular)) { let e = last.entry(&x.key).or_default(); *e = (*e).max(x.ts); }
+        let loved: HashSet<&str> = sig_ms.iter().filter(|x| matches!(x.why, Why::Finished | Why::Liked)).map(|x| x.key.as_str()).collect();
+        last.into_iter().filter(|(k, ts)| *ts > 0 && now - ts > FORGOT_YEARS as i64 * 365 * 86400 && loved.contains(k)).map(|x| x.0).collect()
+    };
     let ymd = today.format("%Y%m%d").to_string();
     let spin = if rot.spin == 0 { ymd.clone() } else { format!("{ymd}|{}", rot.spin) };
     for sec in 0..3 {
@@ -1550,17 +1595,27 @@ pub fn load_with(path: &Path, today: chrono::NaiveDate, rot: &Rot) -> Result<Hom
         // movies and shows: everybody has had the chance to see a film with millions of votes, so it needs to fit better; and
         // every fifth card is from the last three years (the ratings know little about those: they would never get in)
         let score = |c: &recs::Cand| c.taste + q(c.it) - if ms.is_some() { 0.15 * (c.it.votes as f64 / 250_000.0).max(1.0).log10() } else { 0.0 };
-        let mut best = recs::mmr(unseen.iter().map(|c| (c, score(c))).collect(), 40, 0.7);
+        let mut best = recs::mmr(unseen.iter().map(|c| (c, score(c))).collect(), if sec == 0 { 40 } else { 70 }, 0.7);
         if ms.is_some() {
             let y = |i: &Item| i.year.parse::<i32>().unwrap_or(0);
             let new = recs::mmr(unseen.iter().filter(|c| (year_now - 2..=year_now).contains(&y(c.it)) && c.it.votes >= 2_000 && c.it.rating >= 6.3).map(|c| (c, score(c) + q(c.it))).collect(), 8, 0.7);
             best.retain(|i| !new.iter().any(|n| n.title == i.title));
             for (n, i) in new.into_iter().enumerate() { best.insert((3 + n * 5).min(best.len()), i); }
-            best.truncate(40);
         }
-        let fy: Vec<Item> = best.into_iter()
+        let mut fy: Vec<Item> = best.into_iter()
             .map(|i| Item { reason: ms.and_then(|m| Some(scores.reason(m, m.id_of(i)?))).filter(|r| !r.is_empty()).unwrap_or_else(|| taste.reason(i)), ..i.clone() }).collect();
-        if fy.len() >= MIN_ITEMS { mine.push(row("vr-top-picks", "For You", "Ranked by your taste, a little of everything", fy)); }
+        let mut about = "Ranked by your taste, a little of everything";
+        if sec != 0 {
+            // what fits better than two thirds of the catalog is "their kind of thing"; the rest is new ground
+            let mut fit: Vec<f64> = unseen.iter().map(|c| c.taste).collect();
+            fit.sort_by(f64::total_cmp);
+            let usual = fit.get(fit.len() * 2 / 3).copied().unwrap_or(0.0).max(1e-6);
+            let new = recs::stretch(&unseen, usual, &|i| taste.score(i) >= 0.0, 28, &format!("{ymd}|{sec}|new"));
+            fy.truncate(70);   // (more than the row holds: some are new ground as well, and only one of the two stays)
+            if new.len() >= MIN_ITEMS { fy = recs::blend(fy, new, 40); about = "Mostly something new, with a few sure things"; }
+            fy.truncate(40);
+        }
+        if fy.len() >= MIN_ITEMS { mine.push(row("vr-top-picks", "For You", about, fy)); }
         if let Some(m) = ms {
             for (k, sub) in cf_seeds(m, &sig_ms, &seen_items, &plays, sec, now, &spin) {
                 let seed = &seen_items[&k];
@@ -1587,9 +1642,10 @@ pub fn load_with(path: &Path, today: chrono::NaiveDate, rot: &Rot) -> Result<Hom
             }
         }
         let yr = |i: &Item| i.year.parse::<i32>().unwrap_or(0);
+        let deep = if sec == 2 { DEEP_MOVIES } else { DEEP };
         let mut gen: Vec<(String, String, String, Vec<&Item>, u8)> = vec![]; // id, title, subtitle, items, 0 personal / 1 discovery / 2 other
         let mut add = |id: &str, title: &str, sub: &str, v: Vec<_>, g: u8, key: &dyn Fn(&Item) -> f64| {
-            if v.len() >= MIN_ITEMS { gen.push((id.to_string(), title.into(), sub.into(), if ms.is_some() { by_taste(v, key, DEEP, &format!("{spin}|{id}")) } else { mix_eras(v, key, DEEP, &format!("{spin}|{id}")) }, g)); }
+            if v.len() >= MIN_ITEMS { gen.push((id.to_string(), title.into(), sub.into(), if ms.is_some() { by_taste(v, key, deep, &format!("{spin}|{id}")) } else { mix_eras(v, key, deep, &format!("{spin}|{id}")) }, g)); }
         };
         add("vr-love", "More of what you love", "From your ratings and My List",
             cands.iter().copied().filter(|i| i.genres.iter().any(|g| loved_genres.contains(g.as_str()))).collect(), 0, &|i| aff(i) * 2.0 + i.rating / 10.0);
@@ -1616,6 +1672,19 @@ pub fn load_with(path: &Path, today: chrono::NaiveDate, rot: &Rot) -> Result<Hom
         if sec == 0 { add("vr-dub", "English dubbed", "Dub plays first", cands.iter().copied().filter(|i| i.dub).collect(), 1, &|i| i.rating + aff(i)); }
         // Movies has the wider Esoteric & Occult alt row instead (below)
         if sec == 0 { add("vr-occult", "Occult", "Demons, curses, rituals and the supernatural", cands.iter().copied().filter(|i| occult_in(i, &text[&(*i as *const Item)])).collect(), 1, &|i| i.rating + aff(i)); }
+        if sec == 2 {
+            add("vr-y2k", "Early 2000s", "Straight from the DVD shelf", cands.iter().copied().filter(|i| (2000..=2006).contains(&yr(i))).collect(), 1, &|i| aff(i) * 2.0 + i.quality() / 5.0);
+            // big films of years ago that nothing shows as watched, and what was watched here that long ago
+            let long_ago: Vec<&Item> = long_ago.iter().filter(|k| !taste.bad.contains(**k) && !cont_keys.contains(**k)).filter_map(|k| pool.get(k)).filter(|i| i.section() == sec && !i.poster.is_empty() && !jp(i)).collect();
+            let was: HashSet<*const Item> = long_ago.iter().map(|i| *i as *const Item).collect();
+            add("vr-remember", "You forgot about these", "Big once, and it has been years",
+                cands.iter().copied().filter(|i| yr(i) >= 1980 && yr(i) <= year_now - FORGOT_YEARS && i.votes >= FORGOT_VOTES && i.rating >= 6.0 && !was.contains(&(*i as *const Item))).chain(long_ago.iter().copied()).collect(),
+                1, &|i| aff(i) * 2.0 + i.quality() / 10.0 + if was.contains(&(i as *const Item)) { 0.5 } else { 0.0 });
+        }
+        if sec == 1 { add("vr-long", "Long ones to live in", "50 episodes or more", cands.iter().copied().filter(|i| i.eps >= 50).collect(), 1, &|i| aff(i) * 2.0 + i.quality() / 10.0); }
+        if sec != 0 { for (id, title, sub, _, fits) in SHELVES.iter().filter(|s| sec == 2 || s.3) {
+            add(&format!("vr-shelf-{id}"), title, sub, cands.iter().copied().filter(|i| fits(i)).collect(), 1, &|i| aff(i) * 2.0 + i.quality() / 10.0);
+        } }
         // genre / mood rows: stable within a day, rotated daily, weighted by taste
         let mut themes: Vec<(f64, &Theme, Vec<&Item>)> = THEMES.iter().filter(|t| !(t.4 == 1 && sec != 0) && !(t.4 == 2 && sec == 0)).map(|t| {
             let ents: Vec<&Item> = match ms.filter(|_| t.0 == "mind") {
@@ -1629,20 +1698,35 @@ pub fn load_with(path: &Path, today: chrono::NaiveDate, rot: &Rot) -> Result<Hom
         }).collect();
         themes.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1 .0.cmp(b.1 .0)));
         let top = taste.top_genres(4);
-        for (_, t, ents) in themes {
+        // Movies: a genre of one decade, a few of them a build, between the genre rows (the decades came last and never got a place)
+        let mut mixes = vec![];
+        if sec == 2 {
+            for (g, name) in MIX { for &(lo, hi, nm) in &DECADES[..4] {
+                let v: Vec<&Item> = cands.iter().copied().filter(|i| (lo..=hi).contains(&yr(i)) && has(i, g)).collect();
+                let w = taste.genre(g) * 10.0 + recs::unit(&format!("{spin}|mix|{g}|{nm}")) * 3.0 + if nm == "2000s" { 0.7 } else { 0.0 };
+                if v.len() >= MIN_ITEMS { mixes.push((w, format!("vr-mix-{g}-{nm}"), format!("{nm} {name}"), v)); }
+            } }
+            mixes.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        }
+        let mut mixes = mixes.into_iter();
+        for (n, (_, t, ents)) in themes.into_iter().enumerate() {
             // "You watch a lot of this" only for what really leads the taste, not every genre with one like
             let liked = t.2.iter().any(|g| top.iter().any(|x| x == g));
             add(&format!("vr-theme-{}", t.0), t.1, if liked { "You watch a lot of this" } else { "Worth a look today" }, ents, 2, &|i| aff(i) * 2.0 + i.rating / 10.0);
+            if n % 2 == 1 { if let Some((_, id, title, v)) = mixes.next() { add(&id, &title, "A shelf of its own", v, 2, &|i| aff(i) * 2.0 + i.quality() / 10.0); } }
         }
-        for (lo, hi, nm) in [(1980, 1989, "80s"), (1990, 1999, "90s"), (2000, 2009, "2000s"), (2010, 2019, "2010s"), (2020, 2029, "2020s")] {
-            add(&format!("vr-decade-{nm}"), &format!("The {nm}"), &format!("Titles from {lo}-{hi}"), cands.iter().copied().filter(|i| (lo..=hi).contains(&yr(i))).collect(), 2, &|i| i.rating + aff(i));
+        for (_, id, title, v) in mixes { add(&id, &title, "A shelf of its own", v, 2, &|i| aff(i) * 2.0 + i.quality() / 10.0); }
+        for (lo, hi, nm) in DECADES {
+            add(&format!("vr-decade-{nm}"), &format!("The {nm}"), &format!("Titles from {lo}-{hi}"), cands.iter().copied().filter(|i| (*lo..=*hi).contains(&yr(i))).collect(), 2, &|i| i.rating + aff(i));
         }
+        // last, and outside the budget: no other anime row changes for it
+        if sec == 0 { add(ROMANCE_LONG, "Romance that lasts", "20 episodes or more", cands.iter().copied().filter(|i| i.eps >= 20 && has(i, "romance")).collect(), 1, &|i| i.rating / 10.0 + aff(i)); }
 
         // the 2-rows rule: a title leads at most two generated rows; over-used titles sink below the lead, never vanish
         let mut count: HashMap<String, u32> = HashMap::new();
         for r in rest[sec].iter().chain(&generated[sec]).chain(&mine) { for i in r.items.iter().take(LEAD) { *count.entry(store::norm(&i.title)).or_default() += 1; } }
         // genre rows fill up to MAX_ROWS; where every row lands is recs::order's call. Items are cloned only for kept rows.
-        let budget = if sec == 0 { MAX_ROWS } else { MAX_ROWS_MS }.saturating_sub(rest[sec].len() + generated[sec].len() + gen.iter().filter(|x| x.4 < 2).count());
+        let budget = [MAX_ROWS, MAX_ROWS_SHOWS, MAX_ROWS_MOVIES][sec].saturating_sub(rest[sec].len() + generated[sec].len() + gen.iter().filter(|x| x.4 < 2 && x.0 != ROMANCE_LONG).count());
         // a row whose front is mostly another row's front adds nothing (Thrillers next to Crime with the same ten films)
         let mut fronts: Vec<HashSet<String>> = mine.iter().map(|r| r.items.iter().take(LEAD).map(|i| store::norm(&i.title)).collect()).collect();
         let mut all = mine;
@@ -1681,7 +1765,9 @@ pub fn load_with(path: &Path, today: chrono::NaiveDate, rot: &Rot) -> Result<Hom
         home.sections[sec] = recs::order(rows, if sec == 0 { &unmoved } else { &stats }, if sec == 0 { &ymd } else { &spin });
     }
     // Streaming: your own apps' rows ("On Max") right under Continue Watching, the merged catalogs after them
-    home.sections[STREAMING].sort_by_key(|r| (rank(r), !r.id.starts_with("svc-"), !r.id.starts_with("appm-")));
+    home.sections[STREAMING].sort_by_key(|r| (rank(r), !r.id.starts_with("svc-"),
+        // then movies first at night, shows first by day
+        rot.night.is_some_and(|night| (r.id.starts_with("appm-") || r.id.ends_with("-2")) != night), !r.id.starts_with("appm-")));
     // never on Anime: only anime is there (one used to be, by day, when that tab was called Home)
     if !alt.is_empty() {
         // a different one of them leads each build
@@ -2734,6 +2820,52 @@ mod tests {
         assert!(!s.login);
         let l = parse_sites(r#"[{"name":"A","url":"https://a.to","login":true},{"name":"B","url":"https://b.to","login":"yes"}]"#);
         assert_eq!(l.iter().map(|i| i.login).collect::<Vec<_>>(), [true, false]);
+    }
+
+    /// An invented store: 900 films with IMDb facts, a few horror likes, and one film finished ten years ago.
+    #[test]
+    fn movies_browse_deep_and_for_you_goes_past_the_usual() {
+        let dir = std::env::temp_dir().join(format!("ltv-deep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("looney.db");
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        let now = today.and_hms_opt(12, 0, 0).unwrap().and_utc().timestamp();
+        const G: [&str; 9] = ["horror", "comedy", "action", "romance", "thriller", "sci-fi", "family", "drama", "crime"];
+        {
+            let db = ::store::open(&path).unwrap();
+            let films: Vec<Value> = (0..900i64).map(|n| serde_json::json!({"title": format!("Film{n} Night"), "year": (1980 + n % 46).to_string(), "kind": "movie", "poster": "https://images.justwatch.com/p.jpg",
+                "summary": "", "genres": [G[(n % 9) as usize], G[(n / 9 % 9) as usize]], "rating": 5.0 + (n * 7 % 40) as f64 / 10.0, "votes": if n % 2 == 0 { 9_000 } else { 200_000 + n }, "runtime": 80 + n % 90,
+                "anime": false, "offer": {"type": "FLATRATE", "url": format!("https://www.netflix.com/title/{n}")}})).collect();
+            let put = "INSERT INTO raw(profile_id, file, key, json) VALUES (1, ?1, ?2, ?3)";
+            for f in &films {
+                db.execute(put, ["jw.json", &::store::norm(f["title"].as_str().unwrap()), &serde_json::json!({"ts": now, "imdb": f["rating"], "votes": f["votes"], "genres": f["genres"], "sim": [],
+                    "offers": [f["offer"]["url"]], "year": f["year"], "kind": "movie"}).to_string()]).unwrap();
+            }
+            for n in [0i64, 9, 18, 27] { db.execute("INSERT INTO ratings(profile_id, ord, k, r, ts, title) VALUES (1, ?1, ?2, 1, ?3, 'x')", rusqlite::params![n, format!("film{n} night"), now - 86400 * if n == 27 { 3650 } else { 3 }]).unwrap(); }
+            db.execute(put, ["appmovies.json", "netflix", &serde_json::json!({"ts": now, "items": films}).to_string()]).unwrap();
+        }
+        let h = load_on(&path, today).unwrap();
+        let rows = &h.sections[2];
+        let get = |id: &str| rows.iter().find(|r| r.id == id).unwrap_or_else(|| panic!("no {id} in {:?}", rows.iter().map(|r| &r.id).collect::<Vec<_>>()));
+        assert!(rows.len() >= 30, "{} rows", rows.len());
+        assert!(rows.iter().any(|r| r.id.starts_with("vr-mix-")) && rows.iter().any(|r| r.id.starts_with("vr-shelf-")));
+        assert!(get("vr-y2k").items.iter().all(|i| ("2000"..="2006").contains(&i.year.as_str())));
+        let old = get("vr-remember");
+        assert!(old.items.iter().any(|i| i.title == "Film27 Night") && !old.items.iter().any(|i| i.title == "Film0 Night"), "liked ten years ago is back, liked this week is not");
+        assert!(old.items.iter().all(|i| i.title == "Film27 Night" || i.votes >= FORGOT_VOTES && i.year.as_str() <= "2018"));
+        let fy = get("vr-top-picks");
+        // (a card another top row already shows has left it: recs::order)
+        let new = fy.items.iter().filter(|i| i.reason.starts_with(recs::NEW_GROUND)).count() as f64 / fy.items.len() as f64;
+        assert!(fy.items.len() >= 30 && (0.6..0.9).contains(&new), "about 70% new ground: {new} of {}", fy.items.len());
+        // by day shows lead Streaming, at night movies do; the same rows either way
+        let at = |night| load_with(&path, today, &Rot { night: Some(night), ..Rot::default() }).unwrap().sections[STREAMING].iter().map(|r| r.id.clone()).collect::<Vec<_>>();
+        let (mut a, mut b) = (at(true), at(false));
+        assert!(a.first().is_none_or(|id| id.starts_with("appm-") || id.ends_with("-2")));
+        a.sort(); b.sort();
+        assert_eq!(a, b);
+        assert!(is_night(22) && is_night(2) && !is_night(12));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

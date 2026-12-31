@@ -135,8 +135,9 @@ pub fn neighbours_from(db: &Path, stored: &Stored, home: &Home, it: &Item) -> (V
                     // franchise: cheap prefilter on the first word, then the real check
                     if !head.is_empty() && k != me_key && k.starts_with(head.as_str()) && fam.len() < 12 && recs::same_franchise(&recs::fkey(&i.title), &fk)
                         && !fam.iter().any(|f| store::norm(&f.title) == k) { fam.push(i.clone()); }
+                    // (For You's new-ground cards are there for being unlike the taste: no nudge from them)
                     // ponytail: pool capped at 500 cards (Cand allocs per card); raise if Recommended feels thin
-                    if n == sec && !mine && !i.poster.is_empty() && (fy || pool.len() < 500) { pool.push((i.clone(), if fy { 1.0 - x as f64 / r.items.len() as f64 } else { 0.0 })); }
+                    if n == sec && !mine && !i.poster.is_empty() && (fy || pool.len() < 500) { pool.push((i.clone(), if fy && !i.reason.starts_with(recs::NEW_GROUND) { 1.0 - x as f64 / r.items.len() as f64 } else { 0.0 })); }
                 }
             }
         }

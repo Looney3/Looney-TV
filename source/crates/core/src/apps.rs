@@ -8,7 +8,8 @@ use std::{path::Path, time::Duration};
 
 pub const FILE: &str = "appmovies.json";
 const REFRESH: i64 = 3 * 86400;
-const PAGES: usize = 3;
+/// 600 movies an app (it was 300: only what is popular today, little that is older).
+const PAGES: usize = 6;
 /// (the launcher's service id, JustWatch's names for it: Paramount+'s offers are filed under its two plans)
 pub const APPS: &[(&str, &[&str])] = &[("netflix", &["nfx"]), ("max", &["mxx"]), ("disney", &["dnp"]), ("hulu", &["hlu"]), ("paramount", &["pmp", "ppp", "ppe"]),
     ("peacock", &["pct"]), ("prime", &["amp"]), ("appletv", &["atp"])];
